@@ -2,7 +2,7 @@ import csv
 from collections import defaultdict
 from io import StringIO
 
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload
 
 from models import Batch, Site, db
 from services.monitoring import low_survival, schedule, settings
@@ -11,6 +11,13 @@ from services.rules import day, find, integer, today, visible
 
 def percentage(alive, planted):
     return alive * 100 / planted if planted else None
+
+
+def species_names(names):
+    choices = {}
+    for name in sorted(set(names), key=lambda name: (name.casefold(), name)):
+        choices.setdefault(name.casefold(), name)
+    return choices
 
 
 def totals(node):
@@ -53,14 +60,16 @@ def generate(actor, filters):
     if filters.get("site_id"):
         site = find(Site, integer(filters["site_id"], "Site ID", 1), actor)
         query = query.where(Batch.site_id == site.id)
-    species = filters.get("species", "").strip().lower()
-    if species:
-        query = query.where(db.func.lower(Batch.species) == species)
+    species = filters.get("species", "").strip().casefold()
     rows, tree = [], {}
     by_site, by_species, events = defaultdict(list), defaultdict(list), defaultdict(list)
     site_names, recent = {}, []
-    for batch in db.session.scalars(query.options(selectinload(Batch.visits), selectinload(Batch.site),
-                                                  selectinload(Batch.schedule_override)).order_by(Batch.id)):
+    # Read batch counts and visits in one statement so concurrent edits cannot mix snapshots.
+    query = query.options(joinedload(Batch.visits), joinedload(Batch.site),
+                          joinedload(Batch.schedule_override)).order_by(Batch.id)
+    for batch in db.session.scalars(query).unique():
+        if species and batch.species.casefold() != species:
+            continue
         site = batch.site
         eligible = [visit for visit in batch.visits if visit.visited_on <= as_of]
         latest = max(eligible, key=lambda visit: visit.visited_on, default=None)
@@ -78,17 +87,18 @@ def generate(actor, filters):
         rows.append(row)
         by_site[site.id].append(row)
         site_names[site.id] = site.name
-        by_species[batch.species].append(row)
+        by_species[batch.species.casefold()].append(row)
         tree.setdefault(site.municipality, {}).setdefault(site.barangay, {}).setdefault(site.id, []).append(row)
     metrics = summary(totals(tree))
     metrics.update(sites=len(by_site), planted=sum(row["planted"] for row in rows),
                    dead=sum(row["dead"] or 0 for row in rows),
                    unaccounted=sum(row["unaccounted"] or 0 for row in rows))
+    names = species_names(row["species"] for row in rows)
     return dict(as_of=as_of.isoformat(), rows=rows, summary=metrics, survival_threshold=float(limit),
                 municipalities={name: summary(totals(branch)) for name, branch in tree.items()},
                 sites=[dict(id=key, name=site_names[key], **summary(totals(group)))
                        for key, group in sorted(by_site.items(), key=lambda pair: (site_names[pair[0]], pair[0]))],
-                species=[dict(name=name, **summary(totals(group))) for name, group in sorted(by_species.items())],
+                species=[dict(name=name, **summary(totals(by_species[key]))) for key, name in names.items()],
                 trend=survival_trend(events),
                 recent=sorted(recent, key=lambda visit: (visit["date"], visit["id"]), reverse=True)[:5],
                 awaiting=[row for row in rows if row["visited_on"] is None])
@@ -100,7 +110,8 @@ def export(report):
     writer.writerow(["as_of", "batch_id", "site", "species", "planted", "visited_on",
                      "alive", "dead", "unaccounted", "survival_percent", "status", "low_survival"])
     for row in report["rows"]:
-        labels = [("'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else value)
+        labels = ["'" + value if value.startswith(("\t", "\r", "\n"))
+                  or value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) else value
                   for value in (row["site"], row["species"])]
         writer.writerow([report["as_of"], row["batch_id"], *labels, row["planted"],
                          row["visited_on"], row["alive"], row["dead"], row["unaccounted"],

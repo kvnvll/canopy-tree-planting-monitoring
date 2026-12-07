@@ -27,9 +27,11 @@ def _lookup(query, cache_window):
         if not isinstance(results, list):
             raise TypeError("results")
         return [{"gbif_id": record["key"], "scientific_name": record["scientificName"],
-                 "status": record.get("taxonomicStatus", "")} for record in results
-                if type(record["key"]) is int and isinstance(record["scientificName"], str)]
+                 "status": record.get("taxonomicStatus") or ""} for record in results
+                if isinstance(record, dict) and type(record.get("key")) is int
+                and isinstance(record.get("scientificName"), str)]
     except HTTPError as exc:
+        exc.close()
         message = "GBIF is limiting requests. Try again shortly." if exc.code == 429 else "GBIF is unavailable."
     except (URLError, TimeoutError, OSError):
         message = "GBIF could not be reached. Check your connection or try again."

@@ -8,7 +8,7 @@
 {% if resource == 'batches' %}
 <header class="batch-editor-header"><span class="batch-editor-mark" aria-hidden="true">♧</span><div><h2 id="editor-title">Add {{ singular[resource] }}</h2><p>Register seedlings planted together at one site.</p></div></header>
 {% else %}<h2 id="editor-title">Add {{ singular[resource] }}</h2>{% endif %}
-<form id="record-form">
+<form id="record-form" method="post">
 <div class="{{ 'batch-form-layout' if resource == 'batches' else 'form-grid' }}">
 {% if resource == 'sites' %}
 <label>Site name<input name="name" maxlength="120" required></label><label>Municipality<input name="municipality" maxlength="120" required></label><label>Barangay<input name="barangay" maxlength="120" required></label><label>Assigned monitor<select name="monitor_id"><option value="">Unassigned</option></select></label><label>Latitude<input name="latitude" type="number" step="any" min="-90" max="90"></label><label>Longitude<input name="longitude" type="number" step="any" min="-180" max="180"></label>

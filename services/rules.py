@@ -1,7 +1,11 @@
+import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from models import Batch, Site, User, Visit, db
+
+MAX_INTEGER = 2147483647
+SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 class RuleError(ValueError):
@@ -17,8 +21,8 @@ def today():
 def integer(value, label, minimum=0):
     if type(value) is str and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 10:
         value = int(value)
-    if type(value) is not int or not minimum <= value <= 2147483647:
-        raise RuleError(f"{label} must be a whole number from {minimum:,} to 2,147,483,647.")
+    if type(value) is not int or not minimum <= value <= MAX_INTEGER:
+        raise RuleError(f"{label} must be a whole number from {minimum:,} to {MAX_INTEGER:,}.")
     return value
 
 
@@ -26,12 +30,16 @@ def text(data, key, limit=120, required=True):
     value = data.get(key, "")
     if value is None and not required:
         return ""
-    if not isinstance(value, str) or len(value.strip()) > limit or "\x00" in value:
+    if not isinstance(value, str) or len(value.strip()) > limit or "\x00" in value or SURROGATE.search(value):
         raise RuleError(f"{key} must be text no longer than {limit} characters.")
     value = value.strip()
     if required and not value:
         raise RuleError(f"{key} is required.")
     return value
+
+
+def valid_password(password, minimum):
+    return isinstance(password, str) and minimum <= len(password) <= 200 and not SURROGATE.search(password)
 
 
 def day(value, label):

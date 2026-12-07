@@ -164,6 +164,8 @@ App startup adds the separate `field_photo` table to existing databases. Photos 
 
 Startup also creates `program_settings`, `batch_schedule`, and `inspection_edit` in a schema transaction. Existing record tables keep their data and columns. Inspection corrections and history commit together. History belongs to the inspection and is removed if the inspection is deleted. The current program threshold applies to historical reports, which compare it with each batch's latest eligible inspection at the selected date.
 
+Startup adds `login_session` for server-side session revocation. Sessions created before this upgrade require a new sign-in. A sign-in lasts up to 12 hours. Signing out revokes that session, and resetting a Field Monitor password revokes all sessions for that account.
+
 ## 13. Testing
 
 Run `python -m unittest discover -s tests -v`. The suite uses isolated SQLite databases, Flask test clients and mocked GBIF responses. It covers scoped permissions and account creation, report weighting and as-of dates, counts and date validation, CRUD conflicts, archive-free deletion, pipeline stage behavior, CSV and GBIF.

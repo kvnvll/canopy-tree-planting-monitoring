@@ -216,8 +216,8 @@ figcaption { margin: .45rem 0; font-size: .82rem; }
   .app-body { padding-left: 0; }
   .topbar { padding-inline: .8rem; position: sticky; top: 0; z-index: 5; }
   .menu-button { display: inline-flex; min-height: 36px; padding: .38rem .65rem; }
-  .sidebar { top: 61px; width: min(260px,86vw); transform: translateX(-105%); visibility: hidden; transition: transform .18s; }
-  .menu-open .sidebar { transform: none; visibility: visible; box-shadow: 0 0 0 100vmax #0e251b53; }
+  .sidebar { display: none; top: 61px; width: min(260px,86vw); }
+  .menu-open .sidebar { display: flex; box-shadow: 0 0 0 100vmax #0e251b53; }
   .split-panels { gap: .7rem; }
 }
 @media(max-width:620px) {
