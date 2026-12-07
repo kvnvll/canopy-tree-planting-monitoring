@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CS-26 System Architecture</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6ef;--surface:#fff;--text:#152d23;--edge:#9bb0a3;--live:#185b41;--inactive:#5a6570;--sim:#715012;--planned:#634799}
+@media(prefers-color-scheme:dark){:root{--bg:#141f1b;--surface:#1b2924;--text:#e8f2eb;--edge:#587365;--live:#a8edc0;--inactive:#c0cbd2;--sim:#ffdc93;--planned:#decaff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,sans-serif}main{max-width:70rem;margin:auto;padding:2rem 1rem}h1,h2,h3{line-height:1.2}section{margin:1rem 0;padding:1rem;border:1px solid var(--edge);background:var(--surface);border-radius:.7rem}.flow{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}.step{border:1px solid var(--edge);padding:.4rem .65rem;border-radius:.4rem}.live{color:var(--live)}.inactive{color:var(--inactive)}.simulated{color:var(--sim)}.planned{color:var(--planned)}a{color:var(--live)}@media(max-width:540px){main{padding:1rem .6rem}}
+</style></head><body><main><a href="/">Open local app dashboard</a><h1>Tree Planting Program Monitoring and Survival Rate Report</h1>
+<p>CS-26 tracks planting, inspections, and survival as of a report date. Admins manage the program. Field monitors work within assigned sites.</p>
+<p><strong class="live">Live</strong> · functioning locally <strong class="inactive">Inactive</strong> · optional integration disabled
+<strong class="simulated">Simulated</strong> · fictional data or mocked upstream <strong class="planned">Planned</strong> · awaiting hosting setup</p>
+<section><h2>System layers</h2><div class="flow" role="list">
+<span class="step live" role="listitem">Users · Admin / Field Monitor</span><span>→ sign in →</span>
+<span class="step live" role="listitem">Hosting / delivery · Local Flask</span><span>→ HTML over HTTP →</span>
+<span class="step live" role="listitem">Frontend · Jinja, CSS, browser JS</span><span>→ CSRF-protected JSON / forms →</span>
+<span class="step live" role="listitem">Backend · Flask, shared rules and reports</span><span>→ SQLAlchemy →</span>
+<span class="step live" role="listitem">Data · SQLite and <span class="simulated">fictional seed data</span></span></div>
+<p>Flask calls the <a href="https://techdocs.gbif.org/en/openapi/v1/species">GBIF Species API</a> over HTTPS for scientific-name candidates, with a five-second timeout and short cache. Tests simulate responses. Selected names and IDs are saved with the batch.</p></section>
+<section><h2>Delivery path</h2><div class="flow"><span class="step live">Local development</span> → push reviewed changes → <span class="step planned">GitHub</span> → build and start → <span class="step planned">Render + Neon PostgreSQL</span> → HTTPS → <span class="step planned">Live URL pending</span></div></section>
+<section><h2>Processing pipeline</h2><div class="flow"><span class="step">Acquire CSV</span>→<span class="step">Validate</span>→<span class="step">Clean</span>→<span class="step">Process</span>→<span class="step">Store</span>→<span class="step">Serve / Visualize</span></div><p>Validation, cleaning and storage send rejected rows to the run log. The batch form uses GBIF as a separate optional data source.</p></section>
+<section><h2>Runtime flows</h2><ol><li><strong>Log a visit.</strong> Sign in → select an assigned batch → send counts and date with a CSRF token → enforce role, assignment and validation → persist the visit and return derived unaccounted seedlings.</li><li><strong>Generate a report.</strong> Choose date, site and species → query authorized eligible batches → select the latest eligible visit per batch → total alive and originally planted for monitored batches → send the same results to dashboard, JSON and CSV.</li></ol></section>
+<section><h2>Project scope</h2><p>Payments, machine learning and GPS collection are inactive. The public endpoint and persistent hosted PostgreSQL deployment are pending account setup.</p></section>
+</main></body></html>

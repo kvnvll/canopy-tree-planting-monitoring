@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ session.csrf }}">
+<title>{% block title %}Tree Planting Program{% endblock %} · Canopy</title>
+<link rel="icon" href="{{ url_for('static', filename='images/mark.png') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script defer src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+<body class="{{ 'app-body' if g.user else 'public-body' }}">
+<a class="skip" href="#content">Skip to content</a>
+{% macro brand() %}<a class="brand" href="/" aria-label="Canopy dashboard"><span class="brand-mark" aria-hidden="true">❧</span><span><strong>Canopy</strong><small>PLANTING PROGRAM</small></span></a>{% endmacro %}
+{% if g.user %}
+<header class="topbar"><div><button type="button" class="menu-button secondary" aria-expanded="false" aria-controls="mobile-nav" id="menu-toggle">☰ <span>Menu</span></button><span class="top-label">Tree Planting Monitoring</span></div><span class="role-badge">{{ 'Administrator' if g.user.role == 'admin' else 'Field Monitor' }}</span></header>
+<aside class="sidebar" id="mobile-nav" aria-label="Workspace menu">
+  {{ brand() }}
+  <nav aria-label="Main navigation">
+    <p class="nav-label">Workspace</p>
+    {% for path, name, icon in [('/', 'Dashboard', '▦'),('/reports','Survival reports','▥'),('/records/sites','Planting sites','⌖'),('/records/batches','Planting batches','♧'),('/records/visits','Inspections','✓'),('/follow-up','Follow-up','◷'),('/pipeline','Import pipeline','⇥')] %}
+    <a href="{{ path }}" {% if request.path == path or (path == '/records/sites' and request.path.startswith('/sites/')) or (path == '/records/batches' and request.path.startswith('/batches/')) %}aria-current="page"{% endif %}><span aria-hidden="true">{{ icon }}</span>{{ name }}</a>
+    {% endfor %}
+    <p class="nav-label">Project</p>
+    {% if g.user.role == 'admin' %}<a href="/records/users" {% if request.path == '/records/users' %}aria-current="page"{% endif %}><span aria-hidden="true">♙</span>User accounts</a><a href="/monitoring/settings" {% if request.path == "/monitoring/settings" %}aria-current="page"{% endif %}><span aria-hidden="true">⚙</span>Monitoring settings</a>{% endif %}
+    <a href="/architecture" {% if request.path == '/architecture' %}aria-current="page"{% endif %}><span aria-hidden="true">◇</span>Architecture</a>
+    <a href="/compare" {% if request.path == '/compare' %}aria-current="page"{% endif %}><span aria-hidden="true">◫</span>Before and after</a>
+    <a href="/help" {% if request.path == '/help' %}aria-current="page"{% endif %}><span aria-hidden="true">?</span>How to use Canopy</a>
+  </nav>
+  <div class="profile"><span class="avatar" aria-hidden="true">{{ g.user.username[:1]|upper }}</span><div><strong>{{ g.user.username }}</strong><small>{{ 'Admin' if g.user.role == 'admin' else 'Field Monitor' }}</small></div></div>
+  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Sign out</button></form>
+</aside>
+{% else %}
+<header class="public-bar">{{ brand() }}<a href="/architecture">Architecture</a></header>
+{% endif %}
+<main id="content" class="shell">{% block content %}{% endblock %}</main>
+{% if g.user %}<footer class="shell workspace-footer">Tree Planting Program Monitoring · CS-26</footer>{% endif %}
+</body></html>

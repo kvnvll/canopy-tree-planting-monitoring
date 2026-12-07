@@ -1,0 +1,59 @@
+test_existing_schema_repeated_startup_preserves_legacy_rows (test_monitoring.MigrationTests.test_existing_schema_repeated_startup_preserves_legacy_rows) ... ok
+test_admin_audit_requires_reason_and_rolls_back_on_history_failure (test_monitoring.MonitoringTests.test_admin_audit_requires_reason_and_rolls_back_on_history_failure) ... ok
+test_latest_by_date_backdated_correction_deletion_and_override (test_monitoring.MonitoringTests.test_latest_by_date_backdated_correction_deletion_and_override) ... ok
+test_photo_timeline_scoped_ordered_and_lazy (test_monitoring.MonitoringTests.test_photo_timeline_scoped_ordered_and_lazy) ... ok
+test_threshold_equality_historical_unmonitored_and_permissions (test_monitoring.MonitoringTests.test_threshold_equality_historical_unmonitored_and_permissions) ... ok
+test_manila_date_status_boundaries (test_monitoring.ScheduleTests.test_manila_date_status_boundaries) ... ok
+test_boundary_accepts_maximum_rows_and_rejects_one_more (test_pipeline_stages.AcquireTests.test_boundary_accepts_maximum_rows_and_rejects_one_more) ... ok
+test_negative_rejects_missing_headers (test_pipeline_stages.AcquireTests.test_negative_rejects_missing_headers) ... ok
+test_positive_preserves_csv_line_and_columns (test_pipeline_stages.AcquireTests.test_positive_preserves_csv_line_and_columns) ... ok
+test_clean_boundary_preserves_distinct_batches_on_same_date (test_pipeline_stages.DatabaseStagesTests.test_clean_boundary_preserves_distinct_batches_on_same_date) ... ok
+test_clean_negative_rejects_repeated_batch_and_date (test_pipeline_stages.DatabaseStagesTests.test_clean_negative_rejects_repeated_batch_and_date) ... ok
+test_clean_positive_normalizes_whitespace (test_pipeline_stages.DatabaseStagesTests.test_clean_positive_normalizes_whitespace) ... ok
+test_process_boundary_accepts_zero_and_full_survival (test_pipeline_stages.DatabaseStagesTests.test_process_boundary_accepts_zero_and_full_survival) ... ok
+test_process_negative_fails_on_broken_validated_input_contract (test_pipeline_stages.DatabaseStagesTests.test_process_negative_fails_on_broken_validated_input_contract) ... ok
+test_process_positive_builds_visit_and_calculates_survival (test_pipeline_stages.DatabaseStagesTests.test_process_positive_builds_visit_and_calculates_survival) ... ok
+test_serve_boundary_reports_no_rate_for_empty_scope (test_pipeline_stages.DatabaseStagesTests.test_serve_boundary_reports_no_rate_for_empty_scope) ... ok
+test_serve_negative_excludes_an_unassigned_monitored_batch (test_pipeline_stages.DatabaseStagesTests.test_serve_negative_excludes_an_unassigned_monitored_batch) ... ok
+test_serve_positive_summarizes_the_latest_stored_visit (test_pipeline_stages.DatabaseStagesTests.test_serve_positive_summarizes_the_latest_stored_visit) ... ok
+test_store_boundary_accepts_empty_input_without_writes (test_pipeline_stages.DatabaseStagesTests.test_store_boundary_accepts_empty_input_without_writes) ... ok
+test_store_negative_rejects_duplicate_and_preserves_original (test_pipeline_stages.DatabaseStagesTests.test_store_negative_rejects_duplicate_and_preserves_original) ... ok
+test_store_positive_persists_visit (test_pipeline_stages.DatabaseStagesTests.test_store_positive_persists_visit) ... ok
+test_validate_boundary_accepts_planting_date_and_exact_total (test_pipeline_stages.DatabaseStagesTests.test_validate_boundary_accepts_planting_date_and_exact_total) ... ok
+test_validate_negative_rejects_invalid_counts_and_scope (test_pipeline_stages.DatabaseStagesTests.test_validate_negative_rejects_invalid_counts_and_scope) ... ok
+test_validate_positive_parses_assigned_row (test_pipeline_stages.DatabaseStagesTests.test_validate_positive_parses_assigned_row) ... ok
+test_adopt_legacy_batch_with_edited_remarks (test_seed.SeedTests.test_adopt_legacy_batch_with_edited_remarks) ... ok
+test_legacy_grove_with_no_exact_match_stops_without_creating_batch (test_seed.SeedTests.test_legacy_grove_with_no_exact_match_stops_without_creating_batch) ... ok
+test_reseed_does_not_recreate_deleted_batch (test_seed.SeedTests.test_reseed_does_not_recreate_deleted_batch) ... ok
+test_reseed_preserves_edits_and_report (test_seed.SeedTests.test_reseed_preserves_edits_and_report) ... ok
+test_counts_and_rate (test_system.RulesTests.test_counts_and_rate) ... ok
+test_dates_and_integer (test_system.RulesTests.test_dates_and_integer) ... ok
+test_pipeline_abstract_method_and_acquire_failures (test_system.RulesTests.test_pipeline_abstract_method_and_acquire_failures) ... ok
+test_recursive_group_total (test_system.RulesTests.test_recursive_group_total) ... ok
+test_authorization_and_csrf (test_system.SystemTests.test_authorization_and_csrf) ... ok
+test_create_edit_delete_and_conflicts (test_system.SystemTests.test_create_edit_delete_and_conflicts) ... ok
+test_fresh_user_creation_assignment_and_visit (test_system.SystemTests.test_fresh_user_creation_assignment_and_visit) ... ok
+test_gbif_success_cache_and_failures (test_system.SystemTests.test_gbif_success_cache_and_failures) ... ok
+test_manage_monitor_account_without_losing_history (test_system.SystemTests.test_manage_monitor_account_without_losing_history) ... ok
+test_photo_permissions_follow_assignments_and_visit_reporter (test_system.SystemTests.test_photo_permissions_follow_assignments_and_visit_reporter) ... ok
+test_photo_rejects_invalid_oversize_and_missing_csrf (test_system.SystemTests.test_photo_rejects_invalid_oversize_and_missing_csrf) ... ok
+test_photo_replace_remove_and_parent_delete (test_system.SystemTests.test_photo_replace_remove_and_parent_delete) ... ok
+test_pipeline_mixed_input_and_rerun (test_system.SystemTests.test_pipeline_mixed_input_and_rerun) ... ok
+test_rejected_sign_in_keeps_username_and_clears_password (test_system.SystemTests.test_rejected_sign_in_keeps_username_and_clears_password) ... ok
+test_role_starting_actions_and_sample_csv (test_system.SystemTests.test_role_starting_actions_and_sample_csv) ... ok
+test_store_recovers_from_conflict_and_keeps_other_rows (test_system.SystemTests.test_store_recovers_from_conflict_and_keeps_other_rows) ... ok
+test_trend_and_cards_share_the_existing_survival_calculation (test_system.SystemTests.test_trend_and_cards_share_the_existing_survival_calculation) ... ok
+test_validation_and_batch_edit_protection (test_system.SystemTests.test_validation_and_batch_edit_protection) ... ok
+test_weighted_as_of_and_csv (test_system.SystemTests.test_weighted_as_of_and_csv) ... ok
+
+----------------------------------------------------------------------
+Ran 47 tests in 19.094s
+
+OK
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.
+Seed complete. Demo accounts: admin01–admin20 and monitor01–monitor20.

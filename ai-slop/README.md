@@ -1,0 +1,1 @@
+Baseline prompt: “Make a basic tree planting monitoring dashboard and validate the alive seedling count.” The HTML and Python are the first-pass outputs. The dashboard uses illustrative numbers. From the workspace root, run the comparison with `python -m scripts.compare`.

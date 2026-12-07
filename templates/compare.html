@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block content %}
+<div class="hero"><div><h1>Before and after</h1><p>Dashboard and inspection validation comparison</p></div></div>
+{% for screen in ['desktop', 'phone'] %}{% for feature in ['dashboard', 'inspection'] %}
+<section class="panel"><h2>{{ feature|capitalize }} · {{ screen }}</h2><div class="form-grid">
+{% for variant in ['before','after'] %}{% set filename = 'evidence/' ~ variant ~ '-' ~ feature ~ '-' ~ screen ~ '.png' %}<figure><figcaption>{{ 'First pass' if variant == 'before' else 'Engineered' }}</figcaption>
+{% if evidence_exists(filename) %}<img loading="lazy" src="{{ url_for('static',filename=filename) }}" alt="{{ variant }} {{ feature }} at {{ screen }} size">{% else %}<p>Capture pending · {{ filename }}</p>{% endif %}</figure>{% endfor %}
+</div></section>{% endfor %}{% endfor %}
+<section class="panel"><h2>Validation cases</h2><p>The first pass passes 4 of 6 cases. The engineered version passes all 6. Cases cover zero, exactly planted, negative, excess, fractional, and counts that exceed the batch only when combined.</p></section>
+{% endblock %}

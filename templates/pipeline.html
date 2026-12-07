@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block content %}
+<div class="hero"><div><p class="eyebrow">DATA OPERATIONS</p><h1>Monitoring CSV pipeline</h1><p>Load field observations and review the outcome of each stage.</p></div></div>
+<section class="panel"><ol class="flow">{% for stage in ['Acquire','Validate','Clean','Process','Store','Serve / Visualize'] %}<li>{{ stage }}</li>{% endfor %}</ol><p>Validation, cleaning and storage route rejected rows to the run log. GBIF enriches batch records through the batch form.</p></section>
+<section class="panel"><h2>Import visits</h2>
+<p>Use the batch ID from <a href="{{ url_for('records', resource='batches') }}">Planting batches</a>, a visit date in YYYY-MM-DD format, and whole-number counts for alive and dead seedlings.</p>
+<p>Required columns: <code>batch_id, visited_on, alive, dead</code>. Optional: <code>notes</code>. Maximum 5,000 rows and 2 MB per request.</p>
+<p><a href="{{ url_for('sample_visits') }}">Download sample CSV</a> <small>Update the sample batch IDs and dates for your records before uploading.</small></p>
+<form method="post" enctype="multipart/form-data" id="import-form"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Visit CSV<input name="file" type="file" accept=".csv,text/csv" required></label><button>Run import</button></form></section>
+<section class="panel"><h2>Latest run</h2>{% if run %}<p>Run #{{ run.id }} · {{ run.started }} UTC · {{ run.rejected|length }} rejection(s)</p><div class="table-scroll" tabindex="0" role="region" aria-label="Pipeline stage results"><table><thead><tr>{% for label in ['Stage','Status','Records in','Records out','Errors','Duration (ms)'] %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead><tbody>{% for stage in run.stages %}<tr><td>{{ stage.stage }}</td><td><span class="pill {{ 'amber' if stage.errors else '' }}">{{ stage.status }}</span></td><td>{{ stage.records_in }}</td><td>{{ stage.records_out }}</td><td>{{ stage.errors }}</td><td>{{ stage.milliseconds }}</td></tr>{% endfor %}</tbody></table></div>
+{% set accepted = run.stages|selectattr('stage','equalto','Store')|map(attribute='records_out')|first|default(0) %}
+{% set rejected = run.rejected|length %}
+<p class="import-result" role="status"><strong>{{ accepted }} {{ 'visit' if accepted == 1 else 'visits' }} accepted</strong> · {{ rejected }} {{ 'rejected entry' if rejected == 1 else 'rejected entries' }}</p>
+{% if run.rejected %}<h3>Rejected rows</h3><p>Use the line numbers to correct the CSV, then upload the corrected rows. Keep the header row. Leave out rows already imported successfully.</p><ul class="record-list">{% for item in run.rejected %}<li>Line {{ item.line }} — {{ item.reason }}</li>{% endfor %}</ul>{% endif %}{% else %}<p>No imports yet. Download the sample or upload your first CSV to see the results.</p>{% endif %}</section>
+{% endblock %}

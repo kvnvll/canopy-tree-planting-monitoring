@@ -1,0 +1,58 @@
+{% extends "base.html" %}{% block content %}
+{% set names = {'sites':'Planting sites','batches':'Planting batches','visits':'Monitoring visits','users':'User accounts'} %}
+{% set singular = {'sites':'site','batches':'batch','visits':'inspection','users':'field monitor'} %}
+{% set intros = {'sites':'Find locations, assignments and recent activity.','batches':'Browse planting records and inspection history.','visits':'Log field counts and review previous inspections.','users':'Create a Field Monitor, then assign them when adding or editing a planting site.'} %}
+<section id="records" data-resource="{{ resource }}" data-admin="{{ 'yes' if g.user.role == 'admin' else 'no' }}" data-fields="{{ fields|join(',') }}">
+<div class="hero"><div><p class="eyebrow">{{ 'ADMINISTRATION' if resource == 'users' else 'FIELD RECORDS' }}</p><h1>{{ names[resource] }}</h1><p>{{ intros[resource] }}</p></div>{% if g.user.role == 'admin' or resource == 'visits' %}<button id="add-record">Add {{ singular[resource] }}</button>{% endif %}</div>
+<section class="panel {{ 'batch-editor' if resource == 'batches' }}" id="editor" hidden>
+{% if resource == 'batches' %}
+<header class="batch-editor-header"><span class="batch-editor-mark" aria-hidden="true">♧</span><div><h2 id="editor-title">Add {{ singular[resource] }}</h2><p>Register seedlings planted together at one site.</p></div></header>
+{% else %}<h2 id="editor-title">Add {{ singular[resource] }}</h2>{% endif %}
+<form id="record-form">
+<div class="{{ 'batch-form-layout' if resource == 'batches' else 'form-grid' }}">
+{% if resource == 'sites' %}
+<label>Site name<input name="name" maxlength="120" required></label><label>Municipality<input name="municipality" maxlength="120" required></label><label>Barangay<input name="barangay" maxlength="120" required></label><label>Assigned monitor<select name="monitor_id"><option value="">Unassigned</option></select></label><label>Latitude<input name="latitude" type="number" step="any" min="-90" max="90"></label><label>Longitude<input name="longitude" type="number" step="any" min="-180" max="180"></label>
+{% elif resource == 'batches' %}
+<div class="batch-form-main">
+<fieldset class="batch-form-group"><legend>Planting details</legend>
+  <div class="batch-field-grid">
+    <label class="span-row">Site<select name="site_id" required></select></label>
+    <label>Planting date<input name="planted_on" type="date" max="{{ today }}" required></label>
+    <label>Original seedlings planted<input name="planted" type="number" min="1" required></label>
+  </div>
+</fieldset>
+<fieldset class="batch-form-group"><legend>Species identification</legend>
+  <div class="batch-field-grid">
+    <label class="span-row">Common species name<input name="species" maxlength="120" required></label>
+    <div class="batch-gbif span-row">
+      <div class="batch-gbif-query">
+        <label>Scientific name<input name="scientific_name" maxlength="200" aria-describedby="gbif-help"></label>
+        <button type="button" class="secondary" id="gbif-search">Search GBIF by scientific name</button>
+      </div>
+      <small id="gbif-help">Enter a scientific name to search GBIF, or fill it in manually.</small>
+      <p role="status" id="gbif-status"></p><div id="gbif-results"></div>
+    </div>
+    <label>GBIF identifier<input name="gbif_id" type="number" min="1"></label>
+  </div>
+</fieldset>
+</div>
+<fieldset class="batch-form-group batch-form-followup"><legend>Follow-up and notes</legend>
+  <label>Inspection interval override (days)<input name="inspection_interval_days" type="number" min="1" max="3650" aria-describedby="interval-help"></label>
+  <small id="interval-help">Leave blank to use the program’s default inspection interval.</small>
+  <label>Remarks<textarea name="remarks" maxlength="2000"></textarea></label>
+</fieldset>
+{% elif resource == 'visits' %}
+<label>Planting batch<select name="batch_id" required></select></label><label>Visit date<input name="visited_on" type="date" max="{{ today }}" required></label>
+<div class="visit-context span-row" id="visit-context" aria-live="polite">Choose a batch for planting and inspection details.</div>
+<label>Alive seedlings<input name="alive" type="number" min="0" required></label><label>Dead seedlings<input name="dead" type="number" min="0" required></label><label>Notes<textarea name="notes" maxlength="2000"></textarea></label>
+<div class="visit-context span-row" id="visit-preview" aria-live="polite">Enter both counts to preview the result.</div>
+{% if g.user.role == 'admin' %}<label id="correction-reason" class="span-row" hidden>Reason for correction<textarea name="reason" maxlength="500" disabled></textarea></label>{% endif %}
+<label>Optional inspection photo<input type="file" id="visit-photo" accept="image/jpeg,image/png,image/webp"><small>JPEG, PNG or WebP, up to 5 MB</small></label><img id="visit-photo-preview" class="inline-photo" alt="Selected inspection photo preview" hidden>
+{% else %}
+<label>Username<input name="username" minlength="3" maxlength="80" required autocomplete="off"></label><label>Password<input name="password" type="password" minlength="12" maxlength="200" required autocomplete="new-password"></label>
+{% endif %}
+</div><p role="alert" class="error" id="editor-error"></p><div class="editor-actions"><button>Save</button> <button class="secondary" type="button" id="cancel-record">Cancel</button></div></form></section>
+<section class="panel save-result" id="save-result" tabindex="-1" hidden><h2 id="save-result-title"></h2><p role="status" id="save-result-message"></p><div class="workflow-actions" id="save-result-links"></div></section>
+<section class="panel"><div class="search-controls"><label>Search records<input type="search" id="record-search" placeholder="Search {{ names[resource]|lower }}"></label><label>{{ {'sites':'Municipality','batches':'Site','visits':'Species','users':'Role'}[resource] }}<select id="record-filter"><option value="">All</option></select></label></div>
+<p role="status" id="record-status" class="muted">Loading records…</p><div class="table-scroll" tabindex="0" role="region" aria-label="{{ names[resource] }}"><table><thead><tr><th scope="col">ID</th>{% for field in fields %}<th scope="col">{{ field }}</th>{% endfor %}<th scope="col">Actions</th></tr></thead><tbody id="record-rows"></tbody></table></div></section>
+</section>{% endblock %}

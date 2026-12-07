@@ -1,0 +1,18 @@
+{% macro field_photo(resource, key, photo, editable, description, illustrative=false) %}
+<section class="panel photo-panel" data-photo-widget data-url="/api/{{ resource }}/{{ key }}/photo"{% if illustrative %} data-fallback="{{ url_for('static',filename='images/site.webp' if resource == 'sites' else 'images/batch.webp') }}"{% endif %}>
+  <h2>Field photo</h2>
+  <figure class="field-figure" {% if not photo and not illustrative %}hidden{% endif %}>
+    <img loading="lazy" alt="{{ description }}" {% if photo %}src="/api/{{ resource }}/{{ key }}/photo"{% elif illustrative %}src="{{ url_for('static',filename='images/site.webp' if resource == 'sites' else 'images/batch.webp') }}"{% endif %}>
+    <figcaption>{{ (photo.caption or 'Uploaded field photo') if photo else 'Illustrative photo · Example only' }}</figcaption>
+  </figure>
+  {% if editable %}
+  <form class="photo-form" enctype="multipart/form-data">
+    <label>Choose or replace photo<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+    <label>Caption <input name="caption" maxlength="240" value="{{ photo.caption if photo else '' }}" placeholder="Optional field context"></label>
+    <small>JPEG, PNG, or WebP · up to 5 MB</small>
+    <div class="actions"><button>Save photo</button><button type="button" class="secondary remove-photo" {% if not photo %}hidden{% endif %}>Remove photo</button></div>
+  </form>
+  <p class="photo-status" role="status"></p>
+  {% endif %}
+</section>
+{% endmacro %}

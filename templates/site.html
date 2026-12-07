@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_photo.html" import field_photo with context %}
+{% block title %}{{ site.name }}{% endblock %}
+{% block content %}
+<a class="back" href="/records/sites">← Planting sites</a>
+<div class="hero"><div><p class="eyebrow">PLANTING SITE</p><h1>{{ site.name }}</h1><p>{{ site.barangay }}, {{ site.municipality }}</p></div>{% if g.user.role == 'admin' %}<div class="workflow-actions"><a class="button" href="{{ url_for('records', resource='batches', new=1, site_id=site.id) }}">Add planting batch</a><a class="button secondary" href="/records/sites?edit={{ site.id }}">Edit site and assignment</a></div>{% endif %}</div>
+<div class="detail-grid">
+<div>
+<section class="panel"><h2>Site information</h2><dl class="facts">
+<div><dt>Assigned monitor</dt><dd>{{ monitor.username if monitor else 'Unassigned' }}</dd></div>
+<div><dt>Coordinates</dt><dd>{% if site.latitude is not none and site.longitude is not none %}{{ site.latitude }}, {{ site.longitude }}{% else %}Not recorded{% endif %}</dd></div>
+<div><dt>Planting batches</dt><dd>{{ batches|length }}</dd></div>
+</dl><a href="/reports?site_id={{ site.id }}">Open site survival report →</a></section>
+<section class="panel"><h2>Planting batches</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Site batches"><table><thead><tr><th>Species</th><th>Planted</th><th>Last inspected</th><th>Action</th></tr></thead><tbody>
+{% for batch in batches %}{% set visit = latest[batch.id] %}<tr><td><a href="/batches/{{ batch.id }}">{{ batch.species }} #{{ batch.id }}</a></td><td>{{ batch.planted }}</td><td>{% if visit %}<a href="{{ url_for('visit_detail', key=visit.id) }}">{{ visit.visited_on }}</a><br><small>{{ visit.alive }} alive · {{ visit.dead }} dead</small>{% else %}Not yet monitored{% endif %}</td><td><a href="{{ url_for('records', resource='visits', new=1, batch_id=batch.id) }}">Record inspection</a></td></tr>{% else %}<tr><td colspan="4">{{ 'Use Add planting batch to register seedlings for this site.' if g.user.role == 'admin' else 'No batches yet. Ask your program Admin to add one.' }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+</div>{{ field_photo('sites', site.id, photo, g.user.role == 'admin', 'Photo for ' ~ site.name, true) }}</div>
+{% endblock %}

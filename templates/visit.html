@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_photo.html" import field_photo with context %}
+{% block title %}Inspection #{{ visit.id }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('detail', key=visit.batch_id) }}#visit-{{ visit.id }}">Back to batch history</a>
+<div class="hero"><div><p class="eyebrow">INSPECTION #{{ visit.id }}</p><h1>Inspection on {{ visit.visited_on }}</h1><p>{{ visit.batch.species }} · {{ visit.batch.site.name }}</p></div>
+{% if is_admin %}<a class="button secondary" href="{{ url_for('records', resource='visits', edit=visit.id) }}">Correct inspection</a>{% endif %}</div>
+<div class="detail-grid">
+<section class="panel"><h2>Field results</h2><dl class="facts"><div><dt>Alive</dt><dd>{{ visit.alive }}</dd></div><div><dt>Dead</dt><dd>{{ visit.dead }}</dd></div><div><dt>Unaccounted</dt><dd>{{ visit.unaccounted }}</dd></div><div><dt>Survival</dt><dd>{{ '%.2f%%'|format(visit.alive * 100 / visit.batch.planted) }}</dd></div></dl><p>{{ visit.notes or 'No inspection notes.' }}</p></section>
+{{ field_photo('visits', visit.id, photo, is_admin or g.user.id == visit.reporter_id, 'Field photo for inspection ' ~ visit.id) }}
+</div>
+{% if is_admin %}
+<section class="panel" id="edit-history"><h2>Inspection edit history</h2>
+{% for edit in changes %}
+<article class="history">
+<h3>{{ edit.editor_name }} · {{ edit.changed_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</h3>
+<p><strong>Reason</strong> {{ edit.reason }}</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Correction values">
+<table><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>
+{% for field, label in [('batch_id','Batch'),('visited_on','Inspection date'),('alive','Alive count'),('dead','Dead count'),('notes','Notes')] %}
+<tr><th scope="row">{{ label }}</th><td>{{ edit.before[field] if edit.before[field] is not none and edit.before[field] != '' else '—' }}</td><td>{{ edit.after[field] if edit.after[field] is not none and edit.after[field] != '' else '—' }}</td></tr>
+{% endfor %}
+</tbody></table></div></article>
+{% else %}<p>No corrections have been recorded.</p>{% endfor %}
+</section>{% endif %}
+{% endblock %}

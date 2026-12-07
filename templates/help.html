@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block title %}How to use Canopy{% endblock %}
+{% block content %}
+<div class="hero"><div><h1>How to use Canopy</h1><p>Track planting sites, record inspections, and see how many seedlings survived.</p></div></div>
+<div class="split-panels">
+<section class="panel"><h2>Admin workflow</h2><ol><li>Create a planting site.</li><li>Assign a Field Monitor. Create their account in User accounts if needed.</li><li>Add a planting batch from the site page.</li><li>Review inspection results, then filter and download the survival report.</li></ol></section>
+<section class="panel"><h2>Field Monitor workflow</h2><ol><li>Open an assigned site.</li><li>Select a planting batch.</li><li>Record an inspection and attach a photo if you have one.</li><li>Review the saved counts and open the batch history or filtered report.</li></ol></section>
+</div>
+<section class="panel"><h2>Example inspection</h2><p>A batch of 100 seedlings is inspected. You find 80 alive and 15 dead. Canopy shows <strong>5 unaccounted</strong> and <strong>80.00% survival</strong>.</p></section>
+<section class="panel"><h2>Terms used in the app</h2><dl class="glossary">
+<div><dt>Planting site</dt><dd>The location where seedlings were planted.</dd></div>
+<div><dt>Planting batch</dt><dd>A group of seedlings of one species planted at one site on the same date.</dd></div>
+<div><dt>Inspection</dt><dd>A dated count of living and dead seedlings in a batch, with optional notes and a photo.</dd></div>
+<div><dt>As-of date</dt><dd>The report cutoff. Canopy uses each batch’s most recent inspection on or before this date.</dd></div>
+<div><dt>Unaccounted</dt><dd>Seedlings from the original batch that were counted as neither alive nor dead.</dd></div>
+<div><dt>Monitoring coverage</dt><dd>The percentage of eligible batches that have at least one inspection by the report date.</dd></div>
+</dl></section>
+{% endblock %}

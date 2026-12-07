@@ -1,0 +1,520 @@
+import hmac
+import os
+import re
+import secrets
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+
+from dotenv import load_dotenv
+from flask import (Flask, Response, g, has_request_context, jsonify, redirect, render_template, request,
+                   send_file, session, url_for)
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import selectinload
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from models import Batch, BatchSchedule, FieldPhoto, InspectionEdit, PipelineRun, ProgramSettings, Site, User, Visit, db
+from pipeline.run import import_visits
+from services import gbif, monitoring, photos, reports
+from services.rules import (RuleError, batch_values, find, integer, lock_batches, site_values, text,
+                            today, visible, visit_values)
+
+ROOT = Path(__file__).resolve().parent
+RESOURCE = {"sites": Site, "batches": Batch, "visits": Visit}
+FIELDS = {
+    Site: ("name", "municipality", "barangay", "latitude", "longitude", "monitor_id"),
+    Batch: ("site_id", "species", "scientific_name", "gbif_id", "planted_on", "planted", "remarks",
+            "inspection_interval_days"),
+    Visit: ("batch_id", "visited_on", "alive", "dead", "unaccounted", "notes", "reporter_id"),
+    User: ("username", "role"),
+    PipelineRun: ("actor_id", "started", "stages", "rejected", "summary"),
+}
+load_dotenv(ROOT / ".env")
+
+
+def serialize(item):
+    payload = {"id": item.id}
+    for field in FIELDS[type(item)]:
+        value = getattr(item, field)
+        payload[field] = value.isoformat() if hasattr(value, "isoformat") else value
+    if isinstance(item, Visit):
+        payload["survival_rate"] = reports.percentage(item.alive, item.batch.planted)
+    return payload
+
+
+def inspection_snapshot(visit):
+    return dict(batch_id=visit.batch_id, visited_on=visit.visited_on.isoformat(),
+                alive=visit.alive, dead=visit.dead, notes=visit.notes)
+
+
+def list_records(model, records):
+    rows = [serialize(item) for item in records]
+    if not rows:
+        return rows
+    if model in (Site, Batch):
+        key = Batch.site_id if model is Site else Visit.batch_id
+        if model is Site:
+            query = db.select(key, db.func.max(Visit.visited_on), db.func.count(db.distinct(Batch.id)))
+            query = query.select_from(Batch).outerjoin(Visit)
+        else:
+            query = db.select(key, db.func.max(Visit.visited_on), db.func.count(Visit.id))
+        visits = {identifier: (latest, count) for identifier, latest, count in
+                  db.session.execute(query.where(key.in_([row["id"] for row in rows])).group_by(key))}
+        for row in rows:
+            latest, count = visits.get(row["id"], (None, 0))
+            row.update(last_inspected=latest.isoformat() if latest else None, related_count=count)
+    if model is Site:
+        assigned_ids = {row["monitor_id"] for row in rows if row["monitor_id"] is not None}
+        names = dict(db.session.execute(db.select(User.id, User.username).where(User.id.in_(assigned_ids))).all())
+        for row in rows:
+            row["monitor_name"] = names.get(row["monitor_id"])
+    if model is Batch:
+        site_ids = {row["site_id"] for row in rows}
+        names = dict(db.session.execute(db.select(Site.id, Site.name).where(Site.id.in_(site_ids))).all())
+        for row in rows:
+            row["site_name"] = names.get(row["site_id"])
+    if model is Visit:
+        batch_ids = {row["batch_id"] for row in rows}
+        names = dict(db.session.execute(db.select(Batch.id, Batch.species).where(Batch.id.in_(batch_ids))).all())
+        for row in rows:
+            row["batch_name"] = names.get(row["batch_id"])
+    return rows
+
+
+def admin():
+    if g.user.role != "admin":
+        raise RuleError("Administrator access is required.", 403)
+
+
+def body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise RuleError("Send a JSON object.")
+    return data
+
+
+def save():
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise RuleError("The record conflicts with existing records.", 409) from None
+
+
+def sqlite_connection(connection, _):
+    connection.execute("PRAGMA foreign_keys=ON")
+    # Use explicit transactions so nested savepoints stay inside the import commit.
+    connection.isolation_level = None
+
+
+def sqlite_begin(connection):
+    write = connection.get_execution_options().get("schema_upgrade") or (
+        has_request_context() and request.method in {"POST", "PUT", "DELETE"})
+    connection.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
+
+
+def create_app(config=None):
+    app = Flask(__name__)
+    database = os.getenv("DATABASE_URL") or "sqlite:///trees.sqlite"
+    database = re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", database)
+    secure = os.getenv("SESSION_COOKIE_SECURE") == "1"
+    secret = os.getenv("SECRET_KEY")
+    if secure and (not secret or len(secret) < 32 or not database.startswith("postgresql+psycopg://")):
+        raise RuntimeError("Hosted mode requires PostgreSQL and a SECRET_KEY of at least 32 characters.")
+    app.config.update(SECRET_KEY=secret or secrets.token_hex(32), SQLALCHEMY_DATABASE_URI=database,
+                      SESSION_COOKIE_SECURE=secure, SESSION_COOKIE_SAMESITE="Lax",
+                      SESSION_COOKIE_HTTPONLY=True, MAX_CONTENT_LENGTH=2 * 1024**2,
+                      SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True})
+    app.config.update(config or {})
+    db.init_app(app)
+    with app.app_context():
+        if db.engine.dialect.name == "sqlite":
+            event.listen(db.engine, "connect", sqlite_connection)
+            event.listen(db.engine, "begin", sqlite_begin)
+        # New features use additive tables. Serialize schema creation across startup workers.
+        with db.engine.connect().execution_options(schema_upgrade=True) as connection, connection.begin():
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(27262026)")
+            db.metadata.create_all(connection)
+
+    @app.before_request
+    def protect():
+        if request.endpoint == "record_photo":
+            request.max_content_length = photos.PHOTO_LIMIT + 128 * 1024
+        session.setdefault("csrf", secrets.token_urlsafe(32))
+        g.user = db.session.get(User, session["user"]) if "user" in session else None
+        if request.endpoint not in {"login", "static", "architecture", "health"} and request.endpoint:
+            if g.user is None:
+                if request.path.startswith("/api/"):
+                    raise RuleError("Sign in to continue.", 401)
+                return redirect(url_for("login"))
+        if request.method in {"POST", "PUT", "DELETE"}:
+            supplied = request.headers.get("X-CSRF-Token") or request.form.get("csrf", "")
+            if not hmac.compare_digest(supplied.encode(), session["csrf"].encode()):
+                raise RuleError("Invalid CSRF token. Refresh the page and try again.", 403)
+
+    @app.errorhandler(RuleError)
+    @app.errorhandler(HTTPException)
+    def error(exc):
+        status = exc.status if isinstance(exc, RuleError) else exc.code
+        message = str(exc) if isinstance(exc, RuleError) else exc.description
+        if request.path.startswith("/api/"):
+            return jsonify(error=message), status
+        return render_template("message.html", title="Request could not be completed", message=message), status
+
+    @app.errorhandler(OperationalError)
+    def storage_unavailable(exc):
+        db.session.rollback()
+        app.logger.error("Database operation failed: %s", type(exc.orig).__name__)
+        return error(RuleError("The database is temporarily unavailable. Try again shortly.", 503))
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        message = ""
+        entered_username = ""
+        wants_json = request.is_json or request.accept_mimetypes.best == "application/json"
+        if request.method == "POST":
+            data = body() if request.is_json else request.form
+            supplied_username = data.get("username", "")
+            if isinstance(supplied_username, str):
+                entered_username = supplied_username[:80]
+            username = (supplied_username.strip().casefold()
+                        if isinstance(supplied_username, str) and len(supplied_username.strip()) <= 80 else "")
+            password = data.get("password", "")
+            user = db.session.scalar(db.select(User).filter_by(username=username))
+            if user and isinstance(password, str) and len(password) <= 200 and check_password_hash(user.password_hash, password):
+                session.clear()
+                session.update(user=user.id, csrf=secrets.token_urlsafe(32))
+                if wants_json:
+                    return jsonify(user=serialize(user), csrf=session["csrf"])
+                return redirect(url_for("dashboard"))
+            message = "Username or password is incorrect."
+            if wants_json:
+                return jsonify(error=message), 401
+        if wants_json:
+            return jsonify(csrf=session["csrf"])
+        return render_template("login.html", message=message, entered_username=entered_username), 401 if message else 200
+
+    @app.post("/logout")
+    def logout():
+        session.clear()
+        return redirect(url_for("login"))
+
+    @app.get("/health")
+    def health():
+        db.session.execute(db.select(1))
+        return {"status": "ok"}
+
+    @app.get("/reports", endpoint="reports_page")
+    @app.get("/")
+    def dashboard():
+        sites = db.session.scalars(visible(Site, g.user).order_by(Site.name)).all()
+        species = sorted(set(db.session.scalars(visible(Batch, g.user).with_only_columns(Batch.species))))
+        report = reports.generate(g.user, request.args)
+        title = ("Survival report" if request.path == "/reports" else
+                 "Program dashboard" if g.user.role == "admin" else "Field dashboard")
+        return render_template("report.html", title=title, sites=sites, species=species,
+                               report=report, today=today(), filters=request.args,
+                               selected_site=next((site.name for site in sites
+                                                   if str(site.id) == request.args.get("site_id")), None))
+
+    @app.get("/help")
+    def help_page():
+        return render_template("help.html")
+
+    @app.get("/records/<resource>")
+    def records(resource):
+        if resource == "users":
+            admin()
+        elif resource not in RESOURCE:
+            raise RuleError("Resource not found.", 404)
+        columns = {
+            "sites": ("Site", "Municipality", "Barangay", "Assigned monitor", "Batches", "Last inspection"),
+            "batches": ("Species", "Site", "Planting date", "Planted", "Inspections", "Last inspection"),
+            "visits": ("Batch", "Date", "Alive", "Dead", "Unaccounted", "Notes"),
+            "users": ("Username", "Role", "Site assignments"),
+        }
+        return render_template("records.html", resource=resource, today=today(), fields=columns[resource])
+
+    @app.route("/monitoring/settings", methods=["GET", "POST"])
+    def monitoring_settings():
+        admin()
+        if request.method == "POST":
+            interval_days = monitoring.interval(request.form.get("interval_days"))
+            threshold = monitoring.threshold(request.form.get("threshold"))
+            saved = db.session.get(ProgramSettings, 1)
+            if saved is None:
+                saved = ProgramSettings(id=1)
+                db.session.add(saved)
+            saved.interval_days, saved.threshold = interval_days, threshold
+            save()
+            return redirect(url_for("monitoring_settings", saved=1))
+        interval_days, threshold = monitoring.settings()
+        return render_template("monitoring_settings.html", interval_days=interval_days, threshold=threshold)
+
+    @app.get("/follow-up")
+    def follow_up():
+        sites = db.session.scalars(visible(Site, g.user).order_by(Site.name)).all()
+        criteria = {"site_id": request.args.get("site_id", "")}
+        status = request.args.get("status", "")
+        if status and status not in monitoring.STATUSES:
+            raise RuleError("Select a valid inspection status.")
+        report = reports.generate(g.user, criteria)
+        rows = sorted((row for row in report["rows"] if not status or row["due_status"] == status),
+                      key=lambda row: (row["due_date"], row["batch_id"]))
+        return render_template("follow_up.html", rows=rows, sites=sites, statuses=monitoring.STATUSES,
+                               selected_site=criteria["site_id"], selected_status=status, today=today())
+
+    @app.get("/batches/<int:key>")
+    def detail(key):
+        batch = find(Batch, key, g.user)
+        history = sorted(batch.visits, key=lambda visit: visit.visited_on, reverse=True)
+        visit_photos = {photo.visit_id: photo for photo in db.session.scalars(
+            db.select(FieldPhoto).where(FieldPhoto.visit_id.in_([visit.id for visit in history])))}
+        interval_days, limit = monitoring.settings()
+        return render_template("detail.html", batch=batch, history=history,
+                               schedule=monitoring.schedule(batch, interval_days, today()),
+                               flagged=monitoring.low_survival(history[0] if history else None, batch.planted, limit),
+                               survival_threshold=limit,
+                               photo=photos.get_photo("batches", key), visit_photos=visit_photos)
+
+    @app.get("/sites/<int:key>")
+    def site_detail(key):
+        site = find(Site, key, g.user)
+        batches = db.session.scalars(visible(Batch, g.user).where(Batch.site_id == key)
+                                    .options(selectinload(Batch.visits)).order_by(Batch.id)).all()
+        latest = {batch.id: max(batch.visits, key=lambda visit: visit.visited_on, default=None) for batch in batches}
+        return render_template("site.html", site=site, batches=batches, latest=latest,
+                               monitor=db.session.get(User, site.monitor_id) if site.monitor_id else None,
+                               photo=photos.get_photo("sites", key))
+
+    @app.get("/visits/<int:key>")
+    def visit_detail(key):
+        visit = find(Visit, key, g.user)
+        is_admin = g.user.role == "admin"
+        changes = db.session.scalars(db.select(InspectionEdit).where(InspectionEdit.visit_id == key)
+                                     .order_by(InspectionEdit.changed_at.desc(), InspectionEdit.id.desc())).all() if is_admin else ()
+        return render_template("visit.html", visit=visit, changes=changes, is_admin=is_admin,
+                               photo=photos.get_photo("visits", key))
+
+    @app.route("/api/<resource>/<int:key>/photo", methods=["GET", "POST", "DELETE"])
+    def record_photo(resource, key):
+        model = RESOURCE.get(resource)
+        if model is None:
+            raise RuleError("Resource not found.", 404)
+        parent = find(model, key, g.user)
+        editable = g.user.role == "admin" or (model is Visit and parent.reporter_id == g.user.id)
+        if request.method != "GET" and not editable:
+            raise RuleError("You cannot change photos on this record.", 403)
+        photo = photos.get_photo(resource, key)
+        if request.method == "GET":
+            if request.args.get("meta") == "1":
+                return jsonify(caption=photo.caption if photo else None, editable=editable)
+            if photo is None:
+                raise RuleError("No photo for this record.", 404)
+            response = send_file(BytesIO(photo.content), mimetype="image/webp", conditional=False)
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        if request.method == "DELETE":
+            if photo is not None:
+                db.session.delete(photo)
+                save()
+            return "", 204
+        caption = text(request.form, "caption", 240, False)
+        content = photos.optimize(request.files.get("photo"))
+        if photo is None:
+            photo = FieldPhoto(**{photos.PHOTO_COLUMNS[resource].key: key})
+            db.session.add(photo)
+        photo.caption, photo.content = caption, content
+        save()
+        return jsonify(caption=photo.caption, editable=editable)
+
+    @app.get("/architecture")
+    def architecture():
+        return render_template("architecture.html")
+
+    @app.get("/compare")
+    def compare():
+        return render_template("compare.html", evidence_exists=lambda name: (ROOT / "static" / name).is_file())
+
+    def pipeline_query():
+        query = db.select(PipelineRun).order_by(PipelineRun.id.desc())
+        if g.user.role != "admin":
+            query = query.where(PipelineRun.actor_id == g.user.id)
+        return query
+
+    @app.route("/pipeline", methods=["GET", "POST"])
+    def pipeline_page():
+        if request.method == "POST":
+            source = request.files.get("file")
+            if source is None or not source.filename:
+                raise RuleError("Choose a CSV file.")
+            import_visits(source.stream, g.user)
+            return redirect(url_for("pipeline_page"))
+        run = db.session.scalar(pipeline_query().limit(1))
+        return render_template("pipeline.html", run=run)
+
+    @app.get("/pipeline/sample.csv")
+    def sample_visits():
+        return send_file(ROOT / "data/raw/monitoring.csv", mimetype="text/csv",
+                         as_attachment=True, download_name="sample-monitoring.csv")
+
+    @app.get("/api/pipeline-runs")
+    @app.get("/api/pipeline-runs/<int:key>")
+    def api_runs(key=None):
+        query = pipeline_query()
+        if key is None:
+            return jsonify([serialize(run) for run in db.session.scalars(query.limit(50))])
+        run = db.session.scalar(query.where(PipelineRun.id == key))
+        if run is None:
+            raise RuleError("Pipeline run not found.", 404)
+        return jsonify(serialize(run))
+
+    @app.post("/api/pipeline-runs")
+    def api_import():
+        source = request.files.get("file")
+        if source is None or not source.filename:
+            raise RuleError("Choose a CSV file.")
+        return jsonify(serialize(import_visits(source.stream, g.user))), 201
+
+    @app.get("/api/survival-reports")
+    @app.get("/api/survival-reports/export.csv")
+    def api_report():
+        report = reports.generate(g.user, request.args)
+        if request.path.endswith(".csv"):
+            return Response(reports.export(report), mimetype="text/csv",
+                            headers={"Content-Disposition": "attachment; filename=survival-report.csv"})
+        return jsonify(report)
+
+    @app.get("/api/species")
+    def api_species():
+        return jsonify(results=gbif.search(request.args.get("q", "")))
+
+    @app.route("/api/users", methods=["GET", "POST"])
+    @app.route("/api/users/<int:key>", methods=["GET", "PUT", "DELETE"])
+    def api_users(key=None):
+        admin()
+        user = db.session.get(User, key) if key is not None else None
+        if key is not None and user is None:
+            raise RuleError("Account not found.", 404)
+        if request.method == "GET":
+            if user is not None:
+                return jsonify(serialize(user))
+            assignments = {}
+            for monitor_id, name in db.session.execute(db.select(Site.monitor_id, Site.name)
+                                                       .where(Site.monitor_id.is_not(None)).order_by(Site.name)):
+                assignments.setdefault(monitor_id, []).append(name)
+            return jsonify([dict(serialize(item), assignments=assignments.get(item.id, []))
+                            for item in db.session.scalars(db.select(User).order_by(User.username))])
+        if user is not None and user.role != "monitor":
+            raise RuleError("Only field monitor accounts can be edited or removed here.", 403)
+        if request.method == "DELETE":
+            references = ((Site, Site.monitor_id), (Visit, Visit.reporter_id), (PipelineRun, PipelineRun.actor_id))
+            if any(db.session.scalar(db.select(model.id).where(field == key).limit(1)) for model, field in references):
+                raise RuleError("This monitor has assignments, visits, or import history. Reassign their sites first. Keep the account if it is referenced by past visits or imports.", 409)
+            db.session.delete(user)
+            save()
+            return "", 204
+        data = body()
+        username = text(data, "username", 80).casefold()
+        password = data.get("password", "")
+        if not re.fullmatch(r"[a-z0-9_.-]{3,80}", username):
+            raise RuleError("Use 3 to 80 letters, numbers, periods, underscores or hyphens for the username.")
+        if (user is None or password != "") and (not isinstance(password, str) or not 12 <= len(password) <= 200):
+            raise RuleError("Password must contain 12 to 200 characters.")
+        if user is None:
+            user = User(role="monitor")
+            db.session.add(user)
+        user.username = username
+        if password:
+            user.password_hash = generate_password_hash(password)
+        save()
+        return jsonify(serialize(user)), 201 if key is None else 200
+
+    @app.route("/api/<resource>", methods=["GET", "POST"])
+    @app.route("/api/<resource>/<int:key>", methods=["GET", "PUT", "DELETE"])
+    def api_records(resource, key=None):
+        model = RESOURCE.get(resource)
+        if model is None:
+            raise RuleError("Resource not found.", 404)
+        item = find(model, key, g.user) if key is not None else None
+        if request.method == "GET":
+            if item is not None:
+                return jsonify(serialize(item))
+            query = visible(model, g.user).order_by(model.id)
+            if model is Visit and request.args.get("batch_id"):
+                batch = find(Batch, integer(request.args["batch_id"], "Batch ID", 1), g.user)
+                query = query.where(Visit.batch_id == batch.id)
+            if model is Visit:
+                query = query.options(selectinload(Visit.batch))
+            if model is Batch:
+                query = query.options(selectinload(Batch.schedule_override))
+            return jsonify(list_records(model, db.session.scalars(query).all()))
+        if model is not Visit or request.method != "POST":
+            admin()
+        if model is Batch and item is not None:
+            lock_batches([item.id])
+            item = find(Batch, key, g.user)
+        if model is Visit and item is not None and db.engine.dialect.name == "postgresql":
+            item = db.session.scalar(db.select(Visit).where(Visit.id == key)
+                                     .with_for_update().execution_options(populate_existing=True))
+            if item is None:
+                raise RuleError("Inspection not found.", 404)
+        if request.method == "DELETE":
+            if model is Batch and item.visits:
+                raise RuleError("Remove the batch's visits before deleting this batch.", 409)
+            if model is Site and db.session.scalar(db.select(Batch.id).where(Batch.site_id == key).limit(1)):
+                raise RuleError("Move or remove the site's batches before deleting this site.", 409)
+            db.session.delete(item)
+            save()
+            return "", 204
+        data = body()
+        before = None
+        if model is Visit and item is not None:
+            reason = text(data, "reason", 500)
+            before = inspection_snapshot(item)
+        override = None
+        if model is Batch and data.get("inspection_interval_days") not in (None, ""):
+            override = monitoring.interval(data["inspection_interval_days"])
+        if model is Site:
+            values = site_values(data)
+        elif model is Batch:
+            values = batch_values(data, g.user, item)
+        else:
+            batch_id = integer(data.get("batch_id"), "Batch ID", 1)
+            batch = find(Batch, batch_id, g.user)
+            lock_batches([batch.id])
+            batch = find(Batch, batch_id, g.user)
+            values = visit_values(data, batch, key)
+            if item is None:
+                values["reporter_id"] = g.user.id
+        if item is None:
+            item = model(**values)
+            db.session.add(item)
+        else:
+            for field, value in values.items():
+                setattr(item, field, value)
+        if model is Batch and "inspection_interval_days" in data:
+            if override is None:
+                item.schedule_override = None
+            elif item.schedule_override is None:
+                item.schedule_override = BatchSchedule(interval_days=override)
+            else:
+                item.schedule_override.interval_days = override
+        if before is not None:
+            after = inspection_snapshot(item)
+            if before != after:
+                db.session.add(InspectionEdit(visit_id=item.id, changed_by=g.user.id, editor_name=g.user.username,
+                                              changed_at=datetime.now(timezone.utc), reason=reason,
+                                              before=before, after=after))
+        save()
+        return jsonify(serialize(item)), 201 if key is None else 200
+
+    return app
+
+
+if __name__ == "__main__":
+    create_app().run(port=int(os.getenv("PORT", "5000")))

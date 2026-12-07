@@ -1,0 +1,315 @@
+import io
+import json
+import unittest
+from contextlib import closing
+from datetime import date, timedelta
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+from PIL import Image
+from werkzeug.security import generate_password_hash
+from werkzeug.test import EnvironBuilder
+
+from app import create_app
+from models import Batch, FieldPhoto, Site, User, Visit, db
+from pipeline.acquire import Acquire
+from pipeline.base import PipelineStage
+from pipeline.run import ImportContext
+from pipeline.store import Store
+from services import gbif, reports
+from services.rules import RuleError, counts, day, integer, today
+
+
+class RulesTests(unittest.TestCase):
+    def test_counts_and_rate(self):
+        self.assertEqual(counts("80", 15, 100), (80, 15))
+        self.assertEqual(reports.percentage(80, 100), 80)
+        self.assertEqual(counts(0, 100, 100), (0, 100))
+        self.assertIsNone(reports.percentage(0, 0))
+        for alive, dead in [(-1, 0), (False, 0), (1.5, 0), (80, 21), (1, None)]:
+            with self.subTest(alive=alive, dead=dead), self.assertRaises(RuleError):
+                counts(alive, dead, 100)
+
+    def test_dates_and_integer(self):
+        self.assertEqual(day(today().isoformat(), "Visit"), today())
+        for value in (None, "2025-02-29", "20250101", (today()+timedelta(days=1)).isoformat()):
+            with self.subTest(value=value), self.assertRaises(RuleError):
+                day(value, "Visit")
+        with self.assertRaises(RuleError):
+            integer(0, "Planted", 1)
+
+    def test_recursive_group_total(self):
+        self.assertEqual(reports.totals({"Town": {"Barangay": {1: [
+            {"alive": 0, "planted": 100}, {"alive": None, "planted": 120}
+        ]}}}), (2, 1, 0, 100))
+
+    def test_pipeline_abstract_method_and_acquire_failures(self):
+        with self.assertRaises(TypeError):
+            PipelineStage(None)
+        for raw in (b"", b"wrong,header\n", b"\xff"):
+            with self.subTest(raw=raw):
+                context = ImportContext(io.BytesIO(raw), None)
+                self.assertEqual(Acquire(context).execute([context.source]), [])
+                self.assertEqual(context.stages[0]["errors"], 1)
+        context = ImportContext(io.BytesIO(b"batch_id,visited_on,alive,dead\n"), None)
+        self.assertEqual(Acquire(context).execute([context.source]), [])
+        self.assertEqual(context.stages[0]["errors"], 0)
+
+
+class SystemTests(unittest.TestCase):
+    def setUp(self):
+        config = {"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://", "SECRET_KEY": "unit-test"}
+        self.app = create_app(config)
+        self.addCleanup(self.dispose_database)
+        self.client = self.app.test_client()
+        with self.app.app_context():
+            admin = User(username="testadmin", role="admin", password_hash=generate_password_hash("admin-test-only"))
+            monitor = User(username="testmonitor", role="monitor", password_hash=generate_password_hash("monitor-test-only"))
+            db.session.add_all([admin, monitor])
+            db.session.flush()
+            db.session.add_all([
+                Site(name="Assigned", municipality="Town", barangay="One", monitor_id=monitor.id),
+                Site(name="Private", municipality="Town", barangay="One"),
+                Site(name="Standalone", municipality="Town", barangay="Two"),
+            ])
+            db.session.flush()
+            db.session.add_all([
+                Batch(site_id=1, species="Narra", planted_on=date(2025, 1, 1), planted=100),
+                Batch(site_id=2, species="Molave", planted_on=date(2025, 1, 1), planted=50),
+                Batch(site_id=1, species="Narra", planted_on=date(2025, 1, 1), planted=1000),
+            ])
+            db.session.commit()
+
+    def dispose_database(self):
+        with self.app.app_context():
+            db.engine.dispose()
+
+    def login(self, username="testadmin", password="admin-test-only"):
+        csrf = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
+        response = self.client.post("/login", json=dict(username=username, password=password),
+                                    headers={"X-CSRF-Token": csrf})
+        self.assertEqual(response.status_code, 200)
+        self.headers = {"X-CSRF-Token": response.json["csrf"]}
+
+    def visit(self, batch=1, day="2025-02-01", alive=80, dead=15):
+        return self.client.post("/api/visits", headers=self.headers,
+                                json=dict(batch_id=batch, visited_on=day, alive=alive, dead=dead))
+
+    def test_authorization_and_csrf(self):
+        self.assertEqual(self.client.get("/api/sites").status_code, 401)
+        self.login("testmonitor", "monitor-test-only")
+        self.assertEqual([site["id"] for site in self.client.get("/api/sites").json], [1])
+        self.assertEqual(self.client.get("/api/batches/2").status_code, 404)
+        self.assertEqual(self.visit(batch=2).status_code, 404)
+        self.assertEqual(self.client.post("/api/visits", json={}).status_code, 403)
+        self.assertEqual(self.client.get("/api/users").status_code, 403)
+
+    def test_rejected_sign_in_keeps_username_and_clears_password(self):
+        token = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
+        for username in ("testadmin", "unknown-account"):
+            result = self.client.post("/login", data={"username": username, "password": "invalid-test-value",
+                                                     "csrf": token})
+            self.assertEqual(result.status_code, 401)
+            self.assertIn(b"Username or password is incorrect.", result.data)
+            self.assertIn(f'value="{username}"'.encode(), result.data)
+            self.assertNotIn(b"invalid-test-value", result.data)
+
+    def test_role_starting_actions_and_sample_csv(self):
+        self.login()
+        dashboard = self.client.get("/").data
+        self.assertIn(b"Add planting site", dashboard)
+        self.assertIn(b"View survival report", dashboard)
+        sample = self.client.get("/pipeline/sample.csv")
+        self.assertEqual(sample.status_code, 200)
+        self.assertTrue(sample.data.startswith(b"batch_id,visited_on,alive,dead"))
+        sample.close()
+        self.login("testmonitor", "monitor-test-only")
+        dashboard = self.client.get("/").data
+        self.assertIn(b"Field dashboard", dashboard)
+        self.assertIn(b"Open assigned site", dashboard)
+        self.assertNotIn(b"Add planting site", dashboard)
+        self.assertIn(b"Monitoring coverage", self.client.get("/help").data)
+        self.assertEqual(self.visit().json["survival_rate"], 80)
+
+    def upload_photo(self, path, content=None, caption="Field notes"):
+        if content is None:
+            file = io.BytesIO()
+            Image.new("RGB", (40, 30), "#284633").save(file, format="PNG")
+            content = file.getvalue()
+        with closing(EnvironBuilder(path=path, method="POST", headers=self.headers,
+                                    data={"photo": (io.BytesIO(content), "field.png"), "caption": caption})) as builder:
+            environment = builder.get_environ()
+            with environment["wsgi.input"]:
+                return self.client.open(environment)
+
+    def test_photo_replace_remove_and_parent_delete(self):
+        self.login()
+        path = "/api/sites/3/photo"
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertEqual(self.upload_photo(path).status_code, 200)
+        image = self.client.get(path)
+        self.assertEqual(image.mimetype, "image/webp")
+        self.assertIn("no-store", image.headers["Cache-Control"])
+        self.assertEqual(Image.open(io.BytesIO(image.data)).size, (40, 30))
+        self.assertEqual(self.upload_photo(path, caption="New caption").json["caption"], "New caption")
+        self.assertEqual(self.client.delete(path, headers=self.headers).status_code, 204)
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.upload_photo(path)
+        self.assertEqual(self.client.delete("/api/sites/3", headers=self.headers).status_code, 204)
+        with self.app.app_context():
+            self.assertEqual(db.session.scalar(db.select(db.func.count(FieldPhoto.id))), 0)
+
+    def test_photo_rejects_invalid_oversize_and_missing_csrf(self):
+        self.login()
+        path = "/api/batches/1/photo"
+        self.assertEqual(self.upload_photo(path, b"<script>invalid</script>").status_code, 400)
+        self.assertEqual(self.upload_photo(path, b"x" * (5 * 1024**2 + 1)).status_code, 413)
+        self.headers = {}
+        self.assertEqual(self.upload_photo(path).status_code, 403)
+        self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_photo_permissions_follow_assignments_and_visit_reporter(self):
+        self.login()
+        visit = self.visit().json
+        self.upload_photo("/api/batches/1/photo")
+        self.upload_photo("/api/batches/2/photo")
+        self.login("testmonitor", "monitor-test-only")
+        self.assertEqual(self.client.get("/api/batches/1/photo").status_code, 200)
+        self.assertEqual(self.client.get("/api/batches/2/photo").status_code, 404)
+        self.assertEqual(self.upload_photo("/api/batches/1/photo").status_code, 403)
+        self.assertEqual(self.upload_photo(f'/api/visits/{visit["id"]}/photo').status_code, 403)
+        own_visit = self.visit(day="2025-02-02").json
+        self.assertEqual(self.upload_photo(f'/api/visits/{own_visit["id"]}/photo').status_code, 200)
+        self.assertEqual(self.client.get("/sites/2").status_code, 404)
+        self.assertEqual(self.client.get("/sites/1").status_code, 200)
+
+    def test_trend_and_cards_share_the_existing_survival_calculation(self):
+        self.login()
+        self.visit()
+        self.visit(day="2025-03-01", alive=60, dead=30)
+        self.visit(batch=2, day="2025-02-15", alive=10, dead=35)
+        result = self.client.get("/api/survival-reports?as_of=2025-02-28").json
+        self.assertEqual(result["trend"], [{"date": "2025-02-01", "rate": 80}, {"date": "2025-02-15", "rate": 60}])
+        self.assertEqual(result["summary"]["rate"], 60)
+        self.assertEqual((result["summary"]["planted"], result["summary"]["dead"],
+                          result["summary"]["unaccounted"]), (1150, 50, 10))
+        self.assertEqual(len(result["awaiting"]), 1)
+
+    def test_fresh_user_creation_assignment_and_visit(self):
+        self.login()
+        created = self.client.post("/api/users", headers=self.headers,
+                                   json=dict(username="fresh", password="fresh-test-only"))
+        self.assertEqual(created.status_code, 201)
+        self.assertNotIn("password", created.json)
+        updated = self.client.put("/api/sites/1", headers=self.headers, json=dict(
+            name="Assigned", municipality="Town", barangay="One", monitor_id=created.json["id"]))
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(self.client.post("/logout", headers=self.headers).status_code, 302)
+        self.login("fresh", "fresh-test-only")
+        result = self.visit()
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json["unaccounted"], 5)
+        self.assertEqual(result.json["reporter_id"], created.json["id"])
+        self.assertEqual(self.client.delete("/api/visits/1", headers=self.headers).status_code, 403)
+
+    def test_manage_monitor_account_without_losing_history(self):
+        self.login()
+        account = self.client.post("/api/users", headers=self.headers, json={
+            "username": "temporary", "password": "temporary-test-only"
+        }).json
+        route = f'/api/users/{account["id"]}'
+        response = self.client.put(route, headers=self.headers, json={"username": "renamed"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get(route).json["username"], "renamed")
+        self.assertEqual(self.client.delete(route, headers=self.headers).status_code, 204)
+        self.assertEqual(self.client.delete("/api/users/2", headers=self.headers).status_code, 409)
+
+    def test_store_recovers_from_conflict_and_keeps_other_rows(self):
+        with self.app.app_context():
+            actor = db.session.get(User, 1)
+            context = ImportContext(None, actor)
+            first = Visit(batch_id=1, visited_on=date(2025, 1, 2), alive=0, dead=0, reporter_id=1)
+            duplicate = Visit(batch_id=1, visited_on=date(2025, 1, 2), alive=0, dead=0, reporter_id=1)
+            last = Visit(batch_id=1, visited_on=date(2025, 1, 3), alive=100, dead=0, reporter_id=1)
+            stored = Store(context).execute([(2, first, 0), (3, duplicate, 0), (4, last, 100)])
+            self.assertEqual([row[0] for row in stored], [2, 4])
+            self.assertEqual(context.rejected[0]["line"], 3)
+            db.session.rollback()
+            self.assertEqual(db.session.scalar(db.select(db.func.count(Visit.id))), 0)
+
+    def test_validation_and_batch_edit_protection(self):
+        self.login()
+        for kwargs in ({"alive": 86}, {"alive": -1}, {"day": "2024-12-31"},
+                       {"day": (today()+timedelta(days=1)).isoformat()}):
+            self.assertEqual(self.visit(**kwargs).status_code, 400)
+        self.assertEqual(self.visit().status_code, 201)
+        self.assertEqual(self.visit().status_code, 409)
+        data = dict(site_id=1, species="Narra", planted_on="2025-01-01", planted=94)
+        self.assertEqual(self.client.put("/api/batches/1", json=data, headers=self.headers).status_code, 409)
+        data.update(planted=95)
+        self.assertEqual(self.client.put("/api/batches/1", json=data, headers=self.headers).status_code, 200)
+
+    def test_create_edit_delete_and_conflicts(self):
+        self.login()
+        params = dict(site_id=3, species="Banaba", planted_on="2025-01-01", planted=1)
+        created = self.client.post("/api/batches", json=params, headers=self.headers)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(self.client.delete("/api/sites/3", headers=self.headers).status_code, 409)
+        self.assertEqual(self.client.delete(f'/api/batches/{created.json["id"]}', headers=self.headers).status_code, 204)
+        self.assertEqual(self.client.delete("/api/sites/3", headers=self.headers).status_code, 204)
+        self.assertEqual(self.client.get("/api/sites/3").status_code, 404)
+
+    def test_weighted_as_of_and_csv(self):
+        self.login()
+        self.visit()
+        self.visit(batch=2, alive=10, dead=35)
+        self.visit(day="2025-03-01", alive=75)
+        historical = self.client.get("/api/survival-reports?as_of=2025-02-28").json
+        self.assertEqual(historical["summary"]["rate"], 60)
+        self.assertEqual(historical["summary"]["unmonitored"], 1)
+        self.assertEqual(historical["summary"]["monitored_planted"], 150)
+        current = self.client.get("/api/survival-reports").json
+        self.assertAlmostEqual(current["summary"]["rate"], 85/150*100)
+        self.assertIsNone(self.client.get("/api/survival-reports?as_of=2025-01-01").json["summary"]["rate"])
+        csv = self.client.get("/api/survival-reports/export.csv?site_id=1")
+        self.assertEqual(csv.status_code, 200)
+        self.assertIn(b"75.00", csv.data)
+        self.assertNotIn(b"Molave", csv.data)
+        for path in ("/", "/reports", "/pipeline", "/architecture", "/compare", "/batches/1"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                response.close()
+
+    def test_pipeline_mixed_input_and_rerun(self):
+        self.login("testmonitor", "monitor-test-only")
+        source = b"batch_id,visited_on,alive,dead,notes\n1,2025-04-01,0,100, two   words\n1,2025-04-01,0,0,duplicate\n2,2025-04-01,0,0,private\n1,2025-04-02,101,0,bad count\n"
+        def upload():
+            return self.client.post("/api/pipeline-runs", headers=self.headers,
+                                    data={"file": (io.BytesIO(source), "visits.csv")})
+        first = upload()
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual([stage["records_out"] for stage in first.json["stages"]], [4, 2, 1, 1, 1, 1])
+        self.assertEqual(sorted(item["line"] for item in first.json["rejected"]), [3, 4, 5])
+        self.assertEqual(self.client.get("/api/visits").json[0]["notes"], "two words")
+        second = upload()
+        self.assertEqual(second.json["stages"][4]["records_out"], 0)
+        self.assertEqual(len(self.client.get("/api/pipeline-runs").json), 2)
+        self.assertEqual(self.client.get("/api/pipeline-runs/1").status_code, 200)
+
+    def test_gbif_success_cache_and_failures(self):
+        self.login()
+        gbif._lookup.cache_clear()
+        payload = {"results": [{"key": 42, "scientificName": "Pterocarpus indicus"}]}
+        with patch("services.gbif.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())) as remote:
+            for _ in range(2):
+                result = self.client.get("/api/species?q=Pterocarpus+indicus")
+                self.assertEqual(result.json["results"][0]["gbif_id"], 42)
+            remote.assert_called_once()
+        for error in (URLError("offline"), HTTPError("https://api.gbif.org", 429, "limited", {}, None)):
+            with patch("services.gbif.urlopen", side_effect=error):
+                self.assertEqual(self.client.get("/api/species?q=Other").status_code, 503)
+        with patch("services.gbif.urlopen", return_value=io.BytesIO(b'{"results":false}')):
+            self.assertEqual(self.client.get("/api/species?q=Other").status_code, 503)
+        with patch("services.gbif.urlopen", return_value=io.BytesIO(b'{"results":[]}')):
+            self.assertEqual(self.client.get("/api/species?q=Other").json["results"], [])

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_photo.html" import field_photo with context %}
+{% block title %}Batch #{{ batch.id }} · {{ batch.species }}{% endblock %}
+{% block content %}
+<a class="back" href="/records/batches">← Planting batches</a>
+<div class="hero"><div><p class="eyebrow">BATCH #{{ batch.id }}</p><h1>{{ batch.species }}</h1><p><a href="/sites/{{ batch.site.id }}">{{ batch.site.name }}</a>{% if batch.scientific_name %} · <i>{{ batch.scientific_name }}</i>{% endif %}</p></div><div class="actions">{% if g.user.role == 'admin' %}<a class="button secondary" href="/records/batches?edit={{ batch.id }}">Edit batch</a>{% endif %}<a class="button" href="/records/visits?new=1&amp;batch_id={{ batch.id }}">Record inspection</a></div></div>
+<div class="detail-grid"><div>
+<section class="panel"><h2>Planting record</h2><dl class="facts">
+<div><dt>Planting date</dt><dd>{{ batch.planted_on }}</dd></div><div><dt>Original seedlings</dt><dd>{{ batch.planted }}</dd></div><div><dt>GBIF identifier</dt><dd>{{ batch.gbif_id or 'Not recorded' }}</dd></div></dl>
+{% if batch.remarks %}<p>{{ batch.remarks }}</p>{% endif %}</section>
+<section class="panel"><h2>Inspection schedule</h2>
+<dl class="facts"><div><dt>Next due date</dt><dd>{{ schedule.due_date }}</dd></div><div><dt>Status</dt><dd><span class="pill {{ 'amber' if schedule.due_status != 'Scheduled' }}">{{ schedule.due_status }}</span></dd></div>
+<div><dt>Interval</dt><dd>{{ schedule.interval_days }} days · {{ 'Batch override' if batch.inspection_interval_days else 'Program default' }}</dd></div></dl></section>
+<section class="panel"><h2>Latest inspection</h2>{% if flagged %}<p class="pill amber">Low survival · Below {{ '%g'|format(survival_threshold) }}%</p>{% endif %}
+{% if history %}{% set latest=history[0] %}<p class="muted">{{ latest.visited_on }}</p><dl class="facts"><div><dt>Alive</dt><dd>{{ latest.alive }}</dd></div><div><dt>Dead</dt><dd>{{ latest.dead }}</dd></div><div><dt>Unaccounted</dt><dd>{{ latest.unaccounted }}</dd></div><div><dt>Survival</dt><dd>{{ '%.2f%%'|format(latest.alive*100/batch.planted) }}</dd></div></dl>{% else %}<p>Not yet monitored. Record an inspection to see the latest counts.</p>{% endif %}</section>
+</div>{{ field_photo('batches', batch.id, photo, g.user.role == 'admin', 'Photo for batch ' ~ batch.id, true) }}</div>
+<section class="panel" id="inspection-history"><h2>Inspection history</h2><p class="muted">Most recent first</p>
+{% for visit in history %}<details class="history" id="visit-{{ visit.id }}">
+<summary><strong>{{ visit.visited_on }}</strong><span>{{ visit.alive }} alive · {{ visit.dead }} dead · {{ visit.unaccounted }} unaccounted</span></summary>
+<p>{{ visit.notes or 'No notes for this inspection.' }}</p>
+<p><a href="{{ url_for('visit_detail', key=visit.id) }}">Open inspection details</a></p>
+{% if visit.id in visit_photos or g.user.role == 'admin' or visit.reporter_id == g.user.id %}
+{{ field_photo('visits', visit.id, visit_photos.get(visit.id), g.user.role == 'admin' or visit.reporter_id == g.user.id, 'Field photo for the ' ~ visit.visited_on ~ ' inspection') }}
+{% endif %}</details>{% else %}<p>No inspections have been recorded.</p>{% endfor %}
+</section>
+<section class="panel" id="photo-timeline"><h2>Inspection photo timeline</h2>
+{% if visit_photos %}<ol class="photo-timeline">
+{% for visit in history|reverse if visit.id in visit_photos %}
+{% set image = visit_photos[visit.id] %}
+<li><figure><img src="{{ url_for('record_photo', resource='visits', key=visit.id) }}" loading="lazy" alt="Field photo from {{ visit.visited_on }} for {{ batch.species }}">
+<figcaption><a href="{{ url_for('visit_detail', key=visit.id) }}">{{ visit.visited_on }}</a> · <strong>{{ '%.2f%%'|format(visit.alive * 100 / batch.planted) }} survival</strong>{% if image.caption %}<p>{{ image.caption }}</p>{% endif %}<p>{{ visit.notes or 'No inspection notes.' }}</p></figcaption></figure></li>
+{% endfor %}
+</ol>{% else %}<p class="empty">No inspection photos yet. Photos attached to visits will appear here.</p>{% endif %}
+</section>
+{% endblock %}

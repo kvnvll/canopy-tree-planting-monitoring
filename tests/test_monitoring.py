@@ -1,0 +1,191 @@
+import io
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PIL import Image
+from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import generate_password_hash
+
+from app import create_app
+from models import Batch, InspectionEdit, Site, User, Visit, db
+from services.monitoring import schedule
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_manila_date_status_boundaries(self):
+        current = date(2026, 12, 7)
+        for due_day, expected in [(6, "Overdue"), (7, "Due Today"), (8, "Due Soon"),
+                                  (14, "Due Soon"), (15, "Scheduled")]:
+            with self.subTest(due=due_day):
+                batch = SimpleNamespace(planted_on=date(2026, 11, due_day),
+                                        visits=[], inspection_interval_days=None)
+                result = schedule(batch, 30, current)
+                self.assertEqual((result["due_date"], result["due_status"]),
+                                 (date(2026, 12, due_day).isoformat(), expected))
+
+
+class MonitoringTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://",
+                               "SECRET_KEY": "tests-only", "SESSION_COOKIE_SECURE": False})
+        self.client = self.app.test_client()
+        with self.app.app_context():
+            password_hash = generate_password_hash("test-password")
+            admin = User(username="admin", password_hash=password_hash, role="admin")
+            monitor = User(username="monitor", password_hash=password_hash, role="monitor")
+            db.session.add_all([admin, monitor])
+            db.session.flush()
+            site = Site(name="Assigned site", municipality="Town", barangay="A", monitor_id=monitor.id)
+            private = Site(name="Private site", municipality="Town", barangay="B")
+            for species, location in [("Narra", site), ("Molave", private), ("Banaba", site)]:
+                db.session.add(Batch(site=location, species=species, planted=100, planted_on=date(2025, 1, 1)))
+            db.session.commit()
+        self.addCleanup(self.dispose)
+
+    def dispose(self):
+        with self.app.app_context():
+            db.engine.dispose()
+
+    def login(self, name):
+        token = self.client.get("/login", headers={"Accept":"application/json"}).json["csrf"]
+        result = self.client.post("/login", json=dict(username=name, password="test-password"),
+                                  headers={"X-CSRF-Token":token})
+        self.assertEqual(result.status_code, 200)
+        self.headers = {"X-CSRF-Token":result.json["csrf"]}
+
+    def change(self, url, **data):
+        return self.client.put(url, json=data, headers=self.headers)
+
+    def visit(self, when, alive, batch=1, notes="Original notes"):
+        response = self.client.post("/api/visits", headers=self.headers, json={
+            "batch_id":batch, "visited_on":when, "alive":alive, "dead":10, "notes":notes})
+        self.assertEqual(response.status_code, 201)
+        return response.json["id"]
+
+    def rows(self, **filters):
+        result = self.client.get("/api/survival-reports", query_string=filters)
+        self.assertEqual(result.status_code, 200)
+        return {row["batch_id"]:row for row in result.json["rows"]}
+
+    def set_options(self, interval_days="20", threshold="70"):
+        return self.client.post("/monitoring/settings", headers=self.headers, data={
+            "interval_days":interval_days, "threshold":threshold})
+
+    def test_latest_by_date_backdated_correction_deletion_and_override(self):
+        self.login("admin")
+        self.assertEqual(self.set_options().status_code, 302)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-01-21")
+        visit_id = self.visit("2025-02-12", 70)
+        self.visit("2025-02-02", 80)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-03-04")
+        batch = self.client.get("/api/batches/1").json
+        batch["inspection_interval_days"] = 10
+        self.assertEqual(self.change("/api/batches/1", **batch).status_code, 200)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-02-22")
+        corrected = self.change(f"/api/visits/{visit_id}", batch_id=1, visited_on="2025-02-05",
+                                alive=66, dead=11, notes="Retallied", reason="Original tally was incorrect")
+        self.assertEqual(corrected.status_code, 200)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-02-15")
+        self.assertEqual(self.client.delete(f"/api/visits/{visit_id}", headers=self.headers).status_code, 204)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-02-12")
+        batch["inspection_interval_days"] = None
+        self.assertEqual(self.change("/api/batches/1", **batch).status_code, 200)
+        self.assertEqual(self.rows()[1]["due_date"], "2025-02-22")
+
+    def test_threshold_equality_historical_unmonitored_and_permissions(self):
+        self.login("admin")
+        self.assertEqual(self.set_options().status_code, 302)
+        self.assertEqual(self.set_options(threshold="100.01").status_code, 400)
+        self.visit("2025-02-02", 69)
+        self.visit("2025-02-12", 70)
+        self.visit("2025-02-02", 60, batch=2)
+        current = self.rows()
+        self.assertFalse(current[1]["low_survival"])
+        self.assertIsNone(current[3]["rate"])
+        self.assertFalse(current[3]["low_survival"])
+        self.assertTrue(self.rows(as_of="2025-02-05")[1]["low_survival"])
+        self.assertIn(b"Low survival", self.client.get("/reports?as_of=2025-02-05").data)
+        self.login("monitor")
+        self.assertEqual(self.client.get("/monitoring/settings").status_code, 403)
+        self.assertEqual(self.set_options().status_code, 403)
+        self.assertEqual(self.change("/api/batches/1", inspection_interval_days=7).status_code, 403)
+        self.assertEqual(set(self.rows()), {1, 3})
+        follow_up = self.client.get("/follow-up?status=Overdue")
+        self.assertIn(b"Assigned site", follow_up.data)
+        self.assertNotIn(b"Private site", follow_up.data)
+        self.assertEqual(self.client.get("/follow-up?site_id=2").status_code, 404)
+
+    def test_admin_audit_requires_reason_and_rolls_back_on_history_failure(self):
+        self.login("admin")
+        visit_id = self.visit("2025-02-02", 75)
+        address = f"/api/visits/{visit_id}"
+        values = dict(batch_id=1, visited_on="2025-02-08", alive=67, dead=20, notes="Corrected notes")
+        self.assertEqual(self.change(address, **values).status_code, 400)
+        with patch("app.InspectionEdit", side_effect=lambda **fields: InspectionEdit(**(fields | {"reason":None}))):
+            self.assertEqual(self.change(address, **values, reason="Retallied").status_code, 409)
+        self.assertEqual(self.client.get(address).json["alive"], 75)
+        self.assertEqual(self.change(address, **values, reason="Retallied").status_code, 200)
+        with self.app.app_context():
+            entry = db.session.scalar(db.select(InspectionEdit))
+            self.assertEqual((entry.editor_name, entry.reason, entry.before["notes"], entry.after["notes"]),
+                             ("admin", "Retallied", "Original notes", "Corrected notes"))
+            self.assertEqual((entry.before["visited_on"], entry.after["visited_on"]), ("2025-02-02", "2025-02-08"))
+            self.assertEqual((entry.before["alive"], entry.after["alive"], entry.after["dead"]), (75, 67, 20))
+            self.assertIsNotNone(entry.changed_at)
+        self.assertIn(b"Retallied", self.client.get(f"/visits/{visit_id}").data)
+        self.login("monitor")
+        self.assertNotIn(b"Retallied", self.client.get(f"/visits/{visit_id}").data)
+        self.assertEqual(self.change(address, **values, reason="Not permitted").status_code, 403)
+
+    def test_photo_timeline_scoped_ordered_and_lazy(self):
+        self.login("admin")
+        late = self.visit("2025-03-01", 65, notes="Late photo")
+        early = self.visit("2025-02-01", 82, notes="Early photo")
+        private = self.visit("2025-03-01", 75, batch=2)
+        for visit in (late, early, private):
+            stream = io.BytesIO()
+            Image.new("RGB", (12, 12)).save(stream, format="PNG")
+            stream.seek(0)
+            result = self.client.post(f"/api/visits/{visit}/photo", headers=self.headers,
+                                      data={"photo": (stream, "field.png")})
+            self.assertEqual(result.status_code, 200)
+        self.login("monitor")
+        html = self.client.get("/batches/1").data.split(b'id="photo-timeline"', 1)[1]
+        self.assertLess(html.index(b"Early photo"), html.index(b"Late photo"))
+        self.assertIn(b"82.00% survival", html)
+        self.assertIn(b'loading="lazy"', html)
+        self.assertEqual(self.client.get(f"/api/visits/{early}/photo").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/visits/{private}/photo").status_code, 404)
+        self.assertEqual(self.client.get("/batches/2").status_code, 404)
+        self.assertIn(b"No inspection photos yet", self.client.get("/batches/3").data)
+
+
+class MigrationTests(unittest.TestCase):
+    def test_existing_schema_repeated_startup_preserves_legacy_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = (Path(directory) / "old.sqlite").as_posix()
+            config = {"SQLALCHEMY_DATABASE_URI": "sqlite:///" + path}
+            first = create_app(config)
+            with first.app_context():
+                site = Site(name="Legacy", municipality="Town", barangay="One")
+                db.session.add(Batch(site=site, species="Narra", planted=100, planted_on=date(2025, 1, 1)))
+                db.session.commit()
+                with db.engine.begin() as connection:
+                    for table in ("batch_schedule", "program_settings", "inspection_edit"):
+                        connection.exec_driver_sql("DROP TABLE " + table)
+                db.engine.dispose()
+            for _ in range(2):
+                upgraded = create_app(config)
+                with upgraded.app_context():
+                    self.assertEqual(db.session.get(Batch, 1).site.name, "Legacy")
+                    self.assertIsNone(db.session.get(Batch, 1).inspection_interval_days)
+                    self.assertTrue({"batch_schedule", "program_settings", "inspection_edit"}
+                                    <= set(inspect(db.engine).get_table_names()))
+                    db.session.remove()
+                    db.engine.dispose()
+

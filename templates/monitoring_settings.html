@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Monitoring settings{% endblock %}
+{% block content %}
+<div class="hero"><div><p class="eyebrow">ADMINISTRATION</p><h1>Monitoring settings</h1><p>Default inspection timing and survival alerts for the program.</p></div></div>
+<section class="panel">
+{% if request.args.get('saved') %}<p role="status">Monitoring settings saved.</p>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<div class="form-grid">
+<label>Default inspection interval (days)<input name="interval_days" type="number" min="1" max="3650" required value="{{ interval_days }}"></label>
+<label>Low survival threshold (%)<input name="threshold" type="number" min="0" max="100" step="0.01" required value="{{ threshold }}"></label>
+</div>
+<p class="muted">Batch-specific intervals take precedence. Only monitored batches below the threshold are flagged.</p>
+<button>Save settings</button>
+</form>
+</section>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Inspection follow-up{% endblock %}
+{% block content %}
+<div class="hero"><div><p class="eyebrow">FIELD RECORDS</p><h1>Inspection follow-up</h1><p>Due dates as of {{ today }} in Asia/Manila.</p></div></div>
+<form class="panel filters" method="get">
+<label>Site<select name="site_id"><option value="">All accessible sites</option>{% for site in sites %}<option value="{{ site.id }}" {% if selected_site == site.id|string %}selected{% endif %}>{{ site.name }}</option>{% endfor %}</select></label>
+<label>Inspection status<select name="status"><option value="">All statuses</option>{% for status in statuses %}<option {% if selected_status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+<button>Apply filters</button>
+</form>
+<section class="panel"><h2>Inspection schedule</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Inspection schedule">
+<table><thead><tr><th>Batch</th><th>Site</th><th>Due date</th><th>Status</th><th>Next action</th></tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="{{ url_for('detail', key=row.batch_id) }}">{{ row.species }} #{{ row.batch_id }}</a></td><td>{{ row.site }}</td><td>{{ row.due_date }}</td><td><span class="pill {{ 'amber' if row.due_status != 'Scheduled' }}">{{ row.due_status }}</span></td><td><a href="{{ url_for('records', resource='visits', new=1, batch_id=row.batch_id) }}">Record inspection</a></td></tr>
+{% else %}<tr><td colspan="5">No batches match these filters.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

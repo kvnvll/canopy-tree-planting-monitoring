@@ -1,0 +1,53 @@
+@base = http://127.0.0.1:5050
+@username = admin01
+@password = {{$processEnv DEMO_ADMIN_PASSWORD}}
+
+### Get login CSRF token and retain the cookie in REST Client
+# @name loginPage
+GET {{base}}/login
+Accept: application/json
+
+### Sign in and retain the rotated session cookie
+# @name authenticate
+POST {{base}}/login
+Content-Type: application/json
+X-CSRF-Token: {{loginPage.response.body.$.csrf}}
+
+{"username":"{{username}}","password":"{{password}}"}
+
+### List sites
+GET {{base}}/api/sites
+
+### Create standalone site
+# @name demoSite
+POST {{base}}/api/sites
+Content-Type: application/json
+X-CSRF-Token: {{authenticate.response.body.$.csrf}}
+
+{"name":"REST Client Demo Site","municipality":"Lingayen","barangay":"Training Zone 1"}
+
+### Read standalone site
+GET {{base}}/api/sites/{{demoSite.response.body.$.id}}
+
+### Edit standalone site
+PUT {{base}}/api/sites/{{demoSite.response.body.$.id}}
+Content-Type: application/json
+X-CSRF-Token: {{authenticate.response.body.$.csrf}}
+
+{"name":"REST Client Demo Site Updated","municipality":"Lingayen","barangay":"Training Zone 2"}
+
+### Delete standalone site
+DELETE {{base}}/api/sites/{{demoSite.response.body.$.id}}
+X-CSRF-Token: {{authenticate.response.body.$.csrf}}
+
+### Report dated February 1
+GET {{base}}/api/survival-reports?as_of=2025-02-01
+
+### Export the same report
+GET {{base}}/api/survival-reports/export.csv?as_of=2025-02-01
+
+### Candidate selection
+GET {{base}}/api/species?q=Pterocarpus%20indicus
+
+### Pipeline run history
+GET {{base}}/api/pipeline-runs

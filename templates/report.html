@@ -1,0 +1,88 @@
+{% extends "base.html" %}{% block title %}{{ title }}{% endblock %}
+{% macro percent(value) %}{{ '%.2f%%'|format(value) if value is not none else 'N/A' }}{% endmacro %}
+{% macro number(value) %}{{ '{:,}'.format(value) }}{% endmacro %}
+{% macro monitoring_work(report, filters) %}
+<div class="split-panels">
+<section class="panel"><div class="heading"><h2>Inspection follow-up</h2><a href="{{ url_for('follow_up', site_id=filters.get('site_id','')) }}">View all</a></div>
+<p class="muted">Current due dates in Asia/Manila</p>
+<ul class="record-list">{% for row in (report.rows|sort(attribute='due_date'))[:5] %}<li><a href="{{ url_for('detail', key=row.batch_id) }}"><strong>{{ row.species }}</strong><small>{{ row.site }} · {{ row.due_date }}</small></a><span class="pill {{ 'amber' if row.due_status != 'Scheduled' }}">{{ row.due_status }}</span></li>{% else %}<li>No batches match these filters.</li>{% endfor %}</ul></section>
+<section class="panel"><h2>Low survival alerts</h2><p class="muted">Below {{ '%g'|format(report.survival_threshold) }}% as of {{ report.as_of }}</p>
+<ul class="record-list">{% for row in report.rows if row.low_survival %}<li><a href="{{ url_for('detail', key=row.batch_id) }}#inspection-history"><strong>{{ row.species }}</strong><small>{{ row.site }} · {{ row.visited_on }}</small></a><span class="pill amber">{{ percent(row.rate) }}</span></li>{% else %}<li>No monitored batches below the threshold.</li>{% endfor %}</ul></section>
+</div>
+{% endmacro %}
+{% block content %}
+{% set dashboard = request.path == '/' %}
+{% set is_admin = g.user.role == 'admin' %}
+<div class="hero {{ 'dashboard-hero' if dashboard }}">
+  <div><p class="eyebrow">{{ 'MONITORING OVERVIEW' if dashboard else 'REPORTING' }}</p><h1>{{ title }}</h1>
+  {% if dashboard and is_admin %}
+  <p>Set up planting sites and review the program's inspection results.</p>
+  <div class="workflow-actions"><a class="button" href="{{ url_for('records', resource='sites', new=1) }}">Add planting site</a><a class="button secondary" href="{{ url_for('reports_page', as_of=report.as_of, site_id=filters.get('site_id',''), species=filters.get('species','')) }}">View survival report</a></div>
+  {% elif dashboard and sites %}
+  <p>Open an assigned site to choose a batch or record an inspection.</p>
+  <div class="workflow-actions"><a class="button {{ 'secondary' if species }}" href="{{ url_for('site_detail', key=sites[0].id) if sites|length == 1 else url_for('records', resource='sites') }}">{{ 'Open assigned site' if sites|length == 1 else 'Open assigned sites' }}</a>{% if species %}<a class="button" href="{{ url_for('records', resource='visits', new=1) }}">Record inspection</a>{% endif %}</div>
+  {% elif dashboard %}<p>Your field dashboard shows work for sites assigned to you.</p>
+  {% else %}<p>Review seedling outcomes as of a selected date.</p>{% endif %}
+  </div>
+  {% if dashboard %}<figure><img src="{{ url_for('static',filename='images/nursery.webp') }}" alt="Rows of seedlings at a tropical tree nursery"><figcaption>Illustrative nursery photo</figcaption></figure>{% endif %}
+</div>
+{% if dashboard and not is_admin and not sites %}
+<section class="panel"><h2>No sites assigned yet</h2><p>Ask your program Admin to assign a planting site to your account. Your batches and inspection schedule will appear here once a site is assigned.</p><a href="{{ url_for('help_page') }}">How to use Canopy</a></section>
+{% else %}
+{% if dashboard and is_admin %}
+<nav class="panel workflow-strip" aria-labelledby="workflow-title">
+  <div class="workflow-heading"><h2 id="workflow-title">Planting workflow</h2><a href="{{ url_for('help_page') }}">Workflow guide <span aria-hidden="true">↗</span></a></div>
+  <ol class="workflow-steps">
+    {% for href, title, description, icon in [
+      (url_for('records', resource='sites', new=1), 'Create a site', 'Register a planting location', '⌖'),
+      (url_for('records', resource='users', new=1), 'Set up a Field Monitor', 'Create an account to assign to a site', '♙'),
+      (url_for('records', resource='batches', new=1), 'Add a batch', 'Enter species and seedling count', '♧'),
+      (url_for('reports_page', as_of=report.as_of, site_id=filters.get('site_id',''), species=filters.get('species','')), 'Review and export results', 'View survival rates and download CSV', '▥')
+    ] %}
+    <li><a class="workflow-card {{ 'workflow-card-primary' if loop.first else '' }}" href="{{ href }}">
+      <span class="workflow-card-top" aria-hidden="true"><span class="workflow-icon">{{ icon }}</span><span class="workflow-arrow">↗</span></span>
+      <strong>{{ title }}</strong><small>{{ description }}</small>
+    </a></li>
+    {% endfor %}
+  </ol>
+</nav>
+{% elif dashboard and not species %}
+<section class="panel"><h2>No planting batches at your sites</h2><p>Ask your program Admin to add a planting batch so you can record an inspection.</p></section>
+{% endif %}
+<form class="panel filters" id="report-filters" method="get"><label>As of <input type="date" name="as_of" max="{{ today }}" value="{{ report.as_of }}" aria-describedby="as-of-help"><small id="as-of-help">Includes the latest inspection on or before this date.</small></label>
+<label>Site <select name="site_id"><option value="">All accessible sites</option>{% for site in sites %}<option value="{{ site.id }}" {% if filters.site_id == site.id|string %}selected{% endif %}>{{ site.name }}</option>{% endfor %}</select></label>
+<label>Species <select name="species"><option value="">All species</option>{% for name in species %}<option {% if filters.species == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<button>Apply filters</button></form>
+<p class="active-filters" {% if request.args %}role="status" id="report-status"{% endif %}><strong>Active filters</strong><span>{{ report.as_of }}</span><span>{{ selected_site or 'All accessible sites' }}</span><span>{{ filters.species or 'All species' }}</span></p>
+{% if dashboard and not is_admin %}{{ monitoring_work(report, filters) }}{% endif %}
+{% set s = report.summary %}
+{% set metrics = [('Sites', number(s.sites), 'With eligible batches', 'sites', '#site-breakdown', '⌖'), ('Batches', number(s.batches), 'Planted by the selected date', 'batches', '#batch-results', '▦'), ('Seedlings planted', number(s.planted), 'All eligible batches', 'planted', '#batch-results', '♧'), ('Seedlings alive', number(s.alive), 'Monitored batches only', 'alive', '#batch-results', '✓'), ('Seedlings dead', number(s.dead), 'Monitored batches only', 'dead', '#batch-results', '−'), ('Unaccounted', number(s.unaccounted), 'Monitored batches only', 'unaccounted', '#batch-results', '?'), ('Survival rate', percent(s.rate), 'Monitored batches only', 'rate', '#site-breakdown', '↗'), ('Monitoring coverage', percent(s.coverage), s.monitored ~ ' of ' ~ s.batches ~ ' batches monitored', 'coverage', '#awaiting', '◔')] %}
+<div class="metrics">
+{% for label,value,note,key,target,icon in metrics %}
+<a class="panel metric {{ 'primary-metric' if key == 'rate' }}" href="{{ target }}"><span class="metric-icon" aria-hidden="true">{{ icon }}</span><h2>{{ label }}</h2><strong id="{{ key }}">{{ value }}</strong><small>{{ note }}</small></a>
+{% endfor %}
+</div>
+<p class="formula"><strong>Survival rate</strong> = alive seedlings ÷ original seedlings in monitored batches × 100. Each batch contributes its latest eligible inspection.</p>
+<div class="split-panels">
+<section class="panel chart-panel"><div class="heading"><div><h2>Survival trend</h2><p>Latest 12 inspection dates in this scope</p></div></div>
+{% if report.trend %}<div class="trend-scroll" tabindex="0" role="region" aria-label="Survival trend"><ol class="trend">
+{% for point in report.trend %}<li><a href="{{ url_for(request.endpoint, as_of=point.date, site_id=filters.get('site_id',''), species=filters.get('species','')) }}#batch-results" aria-label="{{ point.date }} survival {{ percent(point.rate) }}"><strong>{{ '%.0f%%'|format(point.rate) }}</strong><span class="trend-track"><span style="--height:{{ point.rate }}%"></span></span><time datetime="{{ point.date }}">{{ point.date[5:] }}</time></a></li>{% endfor %}
+</ol></div>{% else %}<p class="empty">No eligible inspections for the selected filters.</p>{% endif %}
+</section>
+<section class="panel chart-panel" id="site-breakdown"><div class="heading"><div><h2>Survival by {{ 'species' if selected_site else 'site' }}</h2><p>Weighted survival within each group</p></div></div>
+<div class="bars">
+{% for group in (report.species if selected_site else report.sites) %}<div class="bar"><a href="{{ url_for(request.endpoint, as_of=report.as_of, site_id=(filters.get('site_id','') if selected_site else group.id), species=(group.name if selected_site else filters.get('species',''))) }}#batch-results">{{ group.name }}</a><progress max="100" value="{{ group.rate or 0 }}" aria-label="{{ group.name }} survival">{{ percent(group.rate) }}</progress><strong>{{ percent(group.rate) }}</strong></div>{% else %}<p class="empty">No batches match these filters.</p>{% endfor %}
+</div></section>
+</div>
+{% if dashboard %}
+{% if is_admin %}{{ monitoring_work(report, filters) }}{% endif %}
+<div class="split-panels">
+<section class="panel"><h2>Recent inspections</h2><ul class="record-list">{% for item in report.recent %}<li><a href="/batches/{{ item.batch_id }}#visit-{{ item.id }}"><strong>{{ item.species }}</strong><small>{{ item.site }}</small></a><span>{{ item.date }}<small>{{ item.alive }} alive · {{ item.dead }} dead</small></span></li>{% else %}<li>No eligible inspections yet.</li>{% endfor %}</ul></section>
+<section class="panel" id="awaiting"><h2>Awaiting first inspection <span class="pill" id="unmonitored">{{ s.unmonitored }}</span></h2><ul class="record-list">{% for row in report.awaiting %}<li><a href="/batches/{{ row.batch_id }}"><strong>{{ row.species }}</strong><small>{{ row.site }} · {{ row.planted }} planted</small></a><a href="/records/visits?new=1&amp;batch_id={{ row.batch_id }}">Record inspection</a></li>{% else %}<li>{{ 'Every eligible batch has been inspected.' if s.batches else 'No batches match these filters.' }}</li>{% endfor %}</ul></section>
+</div>
+{% else %}<p class="muted" id="awaiting">{{ s.unmonitored }} eligible batch(es) awaiting their first inspection as of {{ report.as_of }}.</p>{% endif %}
+<section class="panel" id="batch-results"><div class="heading"><div><h2>Batch results</h2><p id="report-caption">As of {{ report.as_of }} · {{ s.monitored }} of {{ s.batches }} batches monitored · {{ number(s.monitored_planted) }} original seedlings in the rate denominator</p></div><div class="actions"><a class="button secondary" id="csv-link" href="{{ url_for('api_report', as_of=report.as_of, site_id=filters.get('site_id',''), species=filters.get('species','')) }}">Download CSV</a><button type="button" class="secondary" id="print">Print</button></div></div>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Batch results"><table><thead><tr>{% for column in ['Batch','Site','Species','Planted','Latest inspection','Alive','Dead','Unaccounted','Survival'] %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+<tbody id="report-rows">{% for row in report.rows %}<tr><td><a href="/batches/{{ row.batch_id }}">#{{ row.batch_id }}</a></td><td><a href="/sites/{{ row.site_id }}">{{ row.site }}</a></td><td>{{ row.species }}</td><td>{{ row.planted }}</td><td>{% if row.visited_on %}{{ row.visited_on }}{% else %}<span class="pill amber">Not yet monitored</span>{% endif %}</td><td>{{ row.alive if row.alive is not none else '—' }}</td><td>{{ row.dead if row.dead is not none else '—' }}</td><td>{{ row.unaccounted if row.unaccounted is not none else '—' }}</td><td>{{ percent(row.rate) }}{% if row.low_survival %}<br><span class="pill amber">Low survival</span>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No batches match these filters.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endif %}
+{% endblock %}
