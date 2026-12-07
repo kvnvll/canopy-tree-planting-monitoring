@@ -81,6 +81,7 @@ function photoWidget(root) {
         } else showSaved();
     });
     async function change(method) {
+        if (save.disabled) return;
         const payload = method === "POST" ? new FormData(form) : undefined;
         [save.disabled, remove.disabled] = [true, true];
         status.classList.remove("error");
@@ -144,7 +145,7 @@ async function recordsPage(root) {
     const saveResult = byId("save-result");
     const params = new URLSearchParams(location.search);
     searchRecords.value = params.get("q") || "";
-    const filterKey = {sites: "municipality", batches: "site_name", visits: "batch_name", users: "role"}[resource];
+    const filterKey = {sites: "municipality", batches: "site_id", visits: "batch_name", users: "role"}[resource];
     const photoInput = byId("visit-photo");
     const preview = byId("visit-photo-preview");
     const updateFile = photoInput && previewFile(photoInput, preview, selected => { preview.hidden = !selected; });
@@ -161,7 +162,10 @@ async function recordsPage(root) {
         error.textContent = "";
         for (const input of form.querySelectorAll("[aria-invalid]")) {
             input.removeAttribute("aria-invalid");
-            input.removeAttribute("aria-describedby");
+            const descriptions = (input.getAttribute("aria-describedby") || "").split(/\s+/)
+                .filter(id => id && id !== "inline-field-error");
+            if (descriptions.length) input.setAttribute("aria-describedby", descriptions.join(" "));
+            else input.removeAttribute("aria-describedby");
         }
         form.querySelector(".field-error")?.remove();
     }
@@ -185,7 +189,8 @@ async function recordsPage(root) {
         note.className = "field-error error";
         note.setAttribute("role", "alert");
         input.setAttribute("aria-invalid", "true");
-        input.setAttribute("aria-describedby", note.id);
+        const description = input.getAttribute("aria-describedby");
+        input.setAttribute("aria-describedby", description ? description + " " + note.id : note.id);
         input.closest("label").append(note);
         input.focus();
     }
@@ -318,7 +323,7 @@ async function recordsPage(root) {
 
     function renderRecords() {
         const query = searchRecords.value.trim().toLowerCase();
-        const visible = records.filter(record => (!filter.value || record[filterKey] === filter.value)
+        const visible = records.filter(record => (!filter.value || String(record[filterKey]) === filter.value)
             && Object.values(record).some(value => String(value ?? "").toLowerCase().includes(query)));
         byId("record-rows").replaceChildren(...visible.map(record => {
             const actions = make("div");
@@ -353,10 +358,24 @@ async function recordsPage(root) {
     async function reload() {
         records = await api(endpoint);
         const chosen = filter.value;
-        const values = [...new Set(records.map(row => row[filterKey]).filter(Boolean))].sort();
-        filter.replaceChildren(new Option("All", ""), ...values.map(value => new Option(
-            resource === "users" ? (value === "admin" ? "Admin" : "Field Monitor") : value, value)));
-        if (values.includes(chosen)) filter.value = chosen;
+        const options = new Map();
+        for (const row of records) {
+            if (!row[filterKey]) continue;
+            const value = String(row[filterKey]);
+            const label = resource === "batches" ? row.site_name : resource === "users"
+                ? (value === "admin" ? "Admin" : "Field Monitor") : value;
+            options.set(value, label);
+        }
+        const duplicates = new Set();
+        const labels = new Set();
+        for (const label of options.values()) {
+            if (labels.has(label)) duplicates.add(label);
+            labels.add(label);
+        }
+        const sorted = [...options].sort((a, b) => a[1].localeCompare(b[1]));
+        filter.replaceChildren(new Option("All", ""), ...sorted.map(([value, label]) =>
+            new Option(duplicates.has(label) ? label + " (#" + value + ")" : label, value)));
+        if (options.has(chosen)) filter.value = chosen;
         renderRecords();
     }
 
@@ -382,6 +401,7 @@ async function recordsPage(root) {
     };
     form.onsubmit = async event => {
         event.preventDefault();
+        if (saving) return;
         const button = form.querySelector("button:not([type])");
         const file = photoInput?.files[0];
         saving = true;
@@ -416,6 +436,12 @@ async function recordsPage(root) {
     };
 
     const search = byId("gbif-search");
+    if (search) form.elements.scientific_name.addEventListener("input", () => {
+        selectionVersion++;
+        form.elements.gbif_id.value = "";
+        byId("gbif-results").replaceChildren();
+        byId("gbif-status").textContent = "";
+    });
     if (search) search.onclick = async () => {
         const version = selectionVersion;
         const result = byId("gbif-results");
@@ -501,6 +527,7 @@ async function recordsPage(root) {
 
 const menu = byId("menu-toggle");
 if (menu) {
+    const navigation = byId(menu.getAttribute("aria-controls"));
     const toggle = open => {
         menu.setAttribute("aria-expanded", String(open));
         document.body.classList.toggle("menu-open", open);
@@ -508,7 +535,12 @@ if (menu) {
     };
     menu.onclick = () => toggle(menu.getAttribute("aria-expanded") === "false");
     document.addEventListener("keydown", event => {
-        if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") toggle(false);
+        if (menu.getAttribute("aria-expanded") !== "true") return;
+        if (event.key === "Escape") toggle(false);
+        if (event.key === "Tab" && !event.shiftKey && event.target === menu) {
+            event.preventDefault();
+            navigation.querySelector("a").focus();
+        }
     });
 }
 if (byId("records")) recordsPage(byId("records"));

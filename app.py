@@ -1,27 +1,32 @@
+import hashlib
 import hmac
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import (Flask, Response, g, has_request_context, jsonify, redirect, render_template, request,
+from flask import (Flask, Response, g, has_request_context, jsonify, make_response, redirect, render_template, request,
                    send_file, session, url_for)
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload
 from werkzeug.exceptions import HTTPException
+from werkzeug.routing import IntegerConverter
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from models import Batch, BatchSchedule, FieldPhoto, InspectionEdit, PipelineRun, ProgramSettings, Site, User, Visit, db
+from models import (Batch, BatchSchedule, FieldPhoto, InspectionEdit, LoginSession, PipelineRun,
+                    ProgramSettings, Site, User, Visit, db)
 from pipeline.run import import_visits
 from services import gbif, monitoring, photos, reports
-from services.rules import (RuleError, batch_values, find, integer, lock_batches, site_values, text,
-                            today, visible, visit_values)
+from services.rules import (MAX_INTEGER, RuleError, batch_values, find, integer, lock_batches, site_values,
+                            text, today, valid_password, visible, visit_values)
 
 ROOT = Path(__file__).resolve().parent
+USERNAME = re.compile(r"[a-z0-9_.-]{3,80}")
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
 RESOURCE = {"sites": Site, "batches": Batch, "visits": Visit}
 FIELDS = {
     Site: ("name", "municipality", "barangay", "latitude", "longitude", "monitor_id"),
@@ -32,6 +37,10 @@ FIELDS = {
     PipelineRun: ("actor_id", "started", "stages", "rejected", "summary"),
 }
 load_dotenv(ROOT / ".env")
+
+
+class RecordIDConverter(IntegerConverter):
+    regex = r"[0-9]{1,10}"
 
 
 def serialize(item):
@@ -95,6 +104,16 @@ def body():
     return data
 
 
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def revoke_session():
+    token = session.get("auth")
+    if token:
+        db.session.execute(db.delete(LoginSession).where(LoginSession.token_hash == token_hash(token)))
+
+
 def save():
     try:
         db.session.commit()
@@ -117,6 +136,7 @@ def sqlite_begin(connection):
 
 def create_app(config=None):
     app = Flask(__name__)
+    app.url_map.converters["int"] = RecordIDConverter
     database = os.getenv("DATABASE_URL") or "sqlite:///trees.sqlite"
     database = re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", database)
     secure = os.getenv("SESSION_COOKIE_SECURE") == "1"
@@ -141,11 +161,20 @@ def create_app(config=None):
 
     @app.before_request
     def protect():
+        g.user = None
+        if request.endpoint in {"health", "static"}:
+            return
         if request.endpoint == "record_photo":
             request.max_content_length = photos.PHOTO_LIMIT + 128 * 1024
+        key = (request.view_args or {}).get("key")
+        if key is not None and not 1 <= key <= MAX_INTEGER:
+            raise RuleError("Record not found.", 404)
         session.setdefault("csrf", secrets.token_urlsafe(32))
-        g.user = db.session.get(User, session["user"]) if "user" in session else None
-        if request.endpoint not in {"login", "static", "architecture", "health"} and request.endpoint:
+        token = session.get("auth")
+        if token:
+            g.user = db.session.scalar(db.select(User).join(LoginSession).where(
+                LoginSession.token_hash == token_hash(token), LoginSession.expires_at > datetime.now(timezone.utc)))
+        if request.endpoint not in {"login", "architecture"} and request.endpoint:
             if g.user is None:
                 if request.path.startswith("/api/"):
                     raise RuleError("Sign in to continue.", 401)
@@ -155,14 +184,33 @@ def create_app(config=None):
             if not hmac.compare_digest(supplied.encode(), session["csrf"].encode()):
                 raise RuleError("Invalid CSRF token. Refresh the page and try again.", 403)
 
+    @app.after_request
+    def response_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+            "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if request.endpoint not in {"health", "static"}:
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @app.errorhandler(RuleError)
     @app.errorhandler(HTTPException)
     def error(exc):
         status = exc.status if isinstance(exc, RuleError) else exc.code
         message = str(exc) if isinstance(exc, RuleError) else exc.description
-        if request.path.startswith("/api/"):
-            return jsonify(error=message), status
-        return render_template("message.html", title="Request could not be completed", message=message), status
+        if request.path.startswith("/api/") or (request.is_json and request.endpoint == "login"):
+            payload = jsonify(error=message)
+        else:
+            payload = make_response(render_template("message.html", title="Request could not be completed", message=message))
+        if isinstance(exc, HTTPException):
+            response = exc.get_response()
+            response.set_data(payload.get_data())
+            response.content_type = payload.content_type
+            return response
+        return payload, status
 
     @app.errorhandler(OperationalError)
     def storage_unavailable(exc):
@@ -183,10 +231,24 @@ def create_app(config=None):
             username = (supplied_username.strip().casefold()
                         if isinstance(supplied_username, str) and len(supplied_username.strip()) <= 80 else "")
             password = data.get("password", "")
-            user = db.session.scalar(db.select(User).filter_by(username=username))
-            if user and isinstance(password, str) and len(password) <= 200 and check_password_hash(user.password_hash, password):
+            user = db.session.scalar(db.select(User).filter_by(username=username)) if USERNAME.fullmatch(username) else None
+            password_hash = user.password_hash if user else DUMMY_PASSWORD_HASH
+            verified = valid_password(password, 1) and check_password_hash(password_hash, password)
+            if user and verified:
+                # Serialize login against account resets and deletions on PostgreSQL.
+                current = db.session.scalar(db.select(User).where(User.id == user.id).with_for_update()
+                                            .execution_options(populate_existing=True))
+                if current is None or current.username != username or current.password_hash != password_hash:
+                    raise RuleError("Username or password is incorrect.", 401)
+                now = datetime.now(timezone.utc)
+                db.session.execute(db.delete(LoginSession).where(LoginSession.expires_at <= now))
+                revoke_session()
+                token = secrets.token_urlsafe(32)
+                db.session.add(LoginSession(token_hash=token_hash(token), user_id=user.id,
+                                            expires_at=now + timedelta(hours=12)))
+                save()
                 session.clear()
-                session.update(user=user.id, csrf=secrets.token_urlsafe(32))
+                session.update(auth=token, csrf=secrets.token_urlsafe(32))
                 if wants_json:
                     return jsonify(user=serialize(user), csrf=session["csrf"])
                 return redirect(url_for("dashboard"))
@@ -199,6 +261,8 @@ def create_app(config=None):
 
     @app.post("/logout")
     def logout():
+        revoke_session()
+        save()
         session.clear()
         return redirect(url_for("login"))
 
@@ -211,14 +275,21 @@ def create_app(config=None):
     @app.get("/")
     def dashboard():
         sites = db.session.scalars(visible(Site, g.user).order_by(Site.name)).all()
-        species = sorted(set(db.session.scalars(visible(Batch, g.user).with_only_columns(Batch.species))))
-        report = reports.generate(g.user, request.args)
+        species_names = reports.species_names(db.session.scalars(
+            visible(Batch, g.user).with_only_columns(Batch.species).distinct()))
+        filters = request.args.to_dict()
+        if filters.get("site_id"):
+            filters["site_id"] = str(integer(filters["site_id"], "Site ID", 1))
+        species_key = filters.get("species", "").strip().casefold()
+        if species_key in species_names:
+            filters["species"] = species_names[species_key]
+        report = reports.generate(g.user, filters)
         title = ("Survival report" if request.path == "/reports" else
                  "Program dashboard" if g.user.role == "admin" else "Field dashboard")
-        return render_template("report.html", title=title, sites=sites, species=species,
-                               report=report, today=today(), filters=request.args,
+        return render_template("report.html", title=title, sites=sites, species=species_names.values(),
+                               report=report, today=today(), filters=filters,
                                selected_site=next((site.name for site in sites
-                                                   if str(site.id) == request.args.get("site_id")), None))
+                                                   if str(site.id) == filters.get("site_id")), None))
 
     @app.get("/help")
     def help_page():
@@ -242,8 +313,14 @@ def create_app(config=None):
     def monitoring_settings():
         admin()
         if request.method == "POST":
-            interval_days = monitoring.interval(request.form.get("interval_days"))
-            threshold = monitoring.threshold(request.form.get("threshold"))
+            interval_days = request.form.get("interval_days", "")
+            threshold = request.form.get("threshold", "")
+            try:
+                interval_days = monitoring.interval(interval_days)
+                threshold = monitoring.threshold(threshold)
+            except RuleError as exc:
+                return render_template("monitoring_settings.html", interval_days=interval_days, threshold=threshold,
+                                       error=str(exc)), exc.status
             saved = db.session.get(ProgramSettings, 1)
             if saved is None:
                 saved = ProgramSettings(id=1)
@@ -258,6 +335,8 @@ def create_app(config=None):
     def follow_up():
         sites = db.session.scalars(visible(Site, g.user).order_by(Site.name)).all()
         criteria = {"site_id": request.args.get("site_id", "")}
+        if criteria["site_id"]:
+            criteria["site_id"] = str(integer(criteria["site_id"], "Site ID", 1))
         status = request.args.get("status", "")
         if status and status not in monitoring.STATUSES:
             raise RuleError("Select a valid inspection status.")
@@ -306,18 +385,16 @@ def create_app(config=None):
             raise RuleError("Resource not found.", 404)
         parent = find(model, key, g.user)
         editable = g.user.role == "admin" or (model is Visit and parent.reporter_id == g.user.id)
-        if request.method != "GET" and not editable:
+        reading = request.method in {"GET", "HEAD"}
+        if not reading and not editable:
             raise RuleError("You cannot change photos on this record.", 403)
         photo = photos.get_photo(resource, key)
-        if request.method == "GET":
+        if reading:
             if request.args.get("meta") == "1":
                 return jsonify(caption=photo.caption if photo else None, editable=editable)
             if photo is None:
                 raise RuleError("No photo for this record.", 404)
-            response = send_file(BytesIO(photo.content), mimetype="image/webp", conditional=False)
-            response.headers["Cache-Control"] = "private, no-store"
-            response.headers["X-Content-Type-Options"] = "nosniff"
-            return response
+            return send_file(BytesIO(photo.content), mimetype="image/webp", conditional=False)
         if request.method == "DELETE":
             if photo is not None:
                 db.session.delete(photo)
@@ -397,10 +474,14 @@ def create_app(config=None):
     @app.route("/api/users/<int:key>", methods=["GET", "PUT", "DELETE"])
     def api_users(key=None):
         admin()
-        user = db.session.get(User, key) if key is not None else None
+        reading = request.method in {"GET", "HEAD"}
+        user = None
+        if key is not None:
+            query = db.select(User).where(User.id == key)
+            user = db.session.scalar(query if reading else query.with_for_update())
         if key is not None and user is None:
             raise RuleError("Account not found.", 404)
-        if request.method == "GET":
+        if reading:
             if user is not None:
                 return jsonify(serialize(user))
             assignments = {}
@@ -421,16 +502,19 @@ def create_app(config=None):
         data = body()
         username = text(data, "username", 80).casefold()
         password = data.get("password", "")
-        if not re.fullmatch(r"[a-z0-9_.-]{3,80}", username):
+        if not USERNAME.fullmatch(username):
             raise RuleError("Use 3 to 80 letters, numbers, periods, underscores or hyphens for the username.")
-        if (user is None or password != "") and (not isinstance(password, str) or not 12 <= len(password) <= 200):
-            raise RuleError("Password must contain 12 to 200 characters.")
+        if (user is None or password != "") and not valid_password(password, 12):
+            raise RuleError("Password must contain 12 to 200 valid characters.")
         if user is None:
             user = User(role="monitor")
             db.session.add(user)
         user.username = username
         if password:
             user.password_hash = generate_password_hash(password)
+            if key is not None:
+                with db.session.no_autoflush:
+                    db.session.execute(db.delete(LoginSession).where(LoginSession.user_id == key))
         save()
         return jsonify(serialize(user)), 201 if key is None else 200
 
@@ -441,7 +525,7 @@ def create_app(config=None):
         if model is None:
             raise RuleError("Resource not found.", 404)
         item = find(model, key, g.user) if key is not None else None
-        if request.method == "GET":
+        if request.method in {"GET", "HEAD"}:
             if item is not None:
                 return jsonify(serialize(item))
             query = visible(model, g.user).order_by(model.id)

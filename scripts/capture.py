@@ -39,9 +39,12 @@ def main():
                 for label, width, height in [("desktop", 1440, 1000), ("phone", 390, 844)]:
                     page = browser.new_page(viewport={"width":width,"height":height},accept_downloads=True,
                                             reduced_motion="reduce" if label == "phone" else "no-preference")
+                    page.bring_to_front()
                     page.set_default_timeout(12000)
                     errors = []
                     page.on("pageerror",lambda error: errors.append(str(error)))
+                    page.on("console", lambda message: errors.append(message.text)
+                            if message.type == "error" and "Content Security Policy" in message.text else None)
 
                     def fit():
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), page.url
@@ -96,6 +99,36 @@ def main():
                     page.get_by_role("searchbox",name="Search records").fill("monitor02")
                     expect(page.locator("#record-rows tr")).to_have_count(1)
 
+                    if label == "desktop":
+                        headers = {"X-CSRF-Token": page.locator('meta[name="csrf-token"]').get_attribute("content")}
+                        site = page.request.post(base + "/api/sites", headers=headers, data={
+                            "name": "Demo Grove 01", "municipality": "Test town", "barangay": "Test zone"
+                        })
+                        assert site.status == 201
+                        site_id = site.json()["id"]
+                        batch = page.request.post(base + "/api/batches", headers=headers, data={
+                            "site_id": site_id, "planted_on": "2025-01-15", "planted": 20, "species": "Test Narra"
+                        })
+                        assert batch.status == 201
+                        page.goto(base + "/records/batches")
+                        page.locator("#record-filter").select_option(str(site_id))
+                        expect(page.locator("#record-rows tr")).to_have_count(1)
+                        expect(page.locator("#record-rows")).to_contain_text("Test Narra")
+                        page.get_by_role("button", name="Edit", exact=True).click()
+                        scientific_name = page.get_by_label("Scientific name", exact=True)
+                        scientific_name.fill("Pterocarpus")
+                        page.route("**/api/species?*", lambda route: route.fulfill(json={"results": [{
+                            "gbif_id": 42, "scientific_name": "Pterocarpus indicus", "status": "ACCEPTED"
+                        }]}))
+                        page.get_by_role("button", name="Search GBIF by scientific name").click()
+                        page.get_by_role("button", name="Pterocarpus indicus · ACCEPTED · 42").click()
+                        expect(page.get_by_label("GBIF identifier")).to_have_value("42")
+                        scientific_name.fill("Another valid name")
+                        expect(page.get_by_label("GBIF identifier")).to_have_value("")
+                        page.get_by_role("button", name="Cancel").click()
+                        assert page.request.delete(base + f'/api/batches/{batch.json()["id"]}', headers=headers).status == 204
+                        assert page.request.delete(base + f"/api/sites/{site_id}", headers=headers).status == 204
+
                     page.goto(base+"/records/visits?new=1&batch_id=1")
                     expect(page.locator("#visit-context")).to_contain_text("63 originally planted")
                     page.get_by_label("Visit date").fill("2025-06-10")
@@ -118,6 +151,9 @@ def main():
                     assert row["survival_percent"] == page.locator("#rate").inner_text().removesuffix("%")
                     assert row["alive"] == "61" and row["dead"] == "1" and row["unaccounted"] == "1"
                     shot("report")
+                    page.evaluate("window.print = () => { window.canopyPrintRequested = true; }")
+                    page.get_by_role("button", name="Print", exact=True).click()
+                    assert page.evaluate("window.canopyPrintRequested")
                     page.emulate_media(media="print")
                     expect(page.locator(".active-filters")).to_be_visible()
                     expect(page.locator(".sidebar")).not_to_be_visible()
@@ -159,6 +195,11 @@ def main():
                     login("admin01", "ADMIN")
                     token = page.locator('meta[name="csrf-token"]').get_attribute("content")
                     assert page.request.delete(base + "/api/visits/" + visit_id, headers={"X-CSRF-Token": token}).status == 204
+                    if label == "phone":
+                        page.get_by_role("button", name="Menu").click()
+                    page.get_by_role("button", name="Sign out").click()
+                    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+                    assert page.request.get(base + "/api/sites").status == 401
                     assert not errors, errors
                     page.close()
                     print(f"{label} {width}x{height}: browser checks passed", flush=True)

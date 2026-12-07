@@ -1,8 +1,9 @@
+import csv
 import io
 import json
 import unittest
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -11,7 +12,7 @@ from werkzeug.security import generate_password_hash
 from werkzeug.test import EnvironBuilder
 
 from app import create_app
-from models import Batch, FieldPhoto, Site, User, Visit, db
+from models import Batch, FieldPhoto, LoginSession, Site, User, Visit, db
 from pipeline.acquire import Acquire
 from pipeline.base import PipelineStage
 from pipeline.run import ImportContext
@@ -104,6 +105,95 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/visits", json={}).status_code, 403)
         self.assertEqual(self.client.get("/api/users").status_code, 403)
 
+    def test_head_and_invalid_record_paths_do_not_enter_write_handlers(self):
+        self.login()
+        self.assertEqual(self.upload_photo("/api/sites/1/photo").status_code, 200)
+        for path in ("/api/users", "/api/users/1"):
+            self.assertEqual(self.client.head(path).status_code, 200)
+        self.login("testmonitor", "monitor-test-only")
+        for path in ("/api/sites", "/api/sites/1", "/api/batches/1", "/api/sites/1/photo"):
+            with self.subTest(path=path):
+                response = self.client.head(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, b"")
+        for key in ("0", "2147483648", "9" * 5000):
+            self.assertEqual(self.client.get("/api/sites/" + key).status_code, 404)
+        method = self.client.patch("/api/sites/1")
+        self.assertEqual(method.status_code, 405)
+        self.assertIn("GET", method.headers["Allow"])
+
+    def test_logout_password_reset_and_expiry_revoke_copied_session(self):
+        name = self.app.config["SESSION_COOKIE_NAME"]
+
+        def copied_client():
+            other = self.app.test_client()
+            other.set_cookie(name, self.client.get_cookie(name).value)
+            self.assertEqual(other.get("/api/sites").status_code, 200)
+            return other
+
+        self.login("testmonitor", "monitor-test-only")
+        copy = copied_client()
+        self.assertEqual(self.client.post("/logout").status_code, 403)
+        self.assertEqual(self.client.post("/logout", headers=self.headers).status_code, 302)
+        self.assertEqual(copy.get("/api/sites").status_code, 401)
+
+        self.login("testmonitor", "monitor-test-only")
+        copy = copied_client()
+        self.client = self.app.test_client()
+        self.login()
+        update = self.client.put("/api/users/2", headers=self.headers,
+                                 json={"username": "testmonitor", "password": "updated-test-only"})
+        self.assertEqual(update.status_code, 200)
+        self.assertEqual(copy.get("/api/sites").status_code, 401)
+
+        self.login("testmonitor", "updated-test-only")
+        with self.app.app_context():
+            db.session.execute(db.update(LoginSession).values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+            db.session.commit()
+        self.assertEqual(self.client.get("/api/sites").status_code, 401)
+
+    def test_unencodable_fields_return_validation_error(self):
+        self.login()
+        for data in ({"username": "new-monitor", "password": "long-enough-\ud800"},
+                     {"username": "long-enough-\ud800", "password": "test-password-only"}):
+            self.assertEqual(self.client.post("/api/users", headers=self.headers, json=data).status_code, 400)
+        response = self.client.post("/api/sites", headers=self.headers,
+                                    json={"name": "Invalid\x00", "municipality": "Town", "barangay": "One"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_invalid_settings_stay_on_form_without_saving(self):
+        self.login()
+        response = self.client.post("/monitoring/settings", headers=self.headers,
+                                    data={"interval_days": "45", "threshold": "105"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'role="alert">Survival threshold', response.data)
+        self.assertIn(b'value="45"', response.data)
+        self.assertIn(b'value="105"', response.data)
+        self.assertIn(b'value="30"', self.client.get("/monitoring/settings").data)
+
+    def test_scoped_report_filters_escape_labels_and_normalize_species(self):
+        with self.app.app_context():
+            db.session.get(Site, 1).name = "<b>Assigned</b>"
+            db.session.get(Batch, 1).species = "NÁRRA"
+            db.session.get(Batch, 3).species = "nárra"
+            db.session.get(Site, 2).name = "＝1+2"
+            db.session.commit()
+        self.login()
+        self.visit()
+        report = self.client.get("/api/survival-reports?site_id=001&species=nárra").json
+        self.assertEqual([row["batch_id"] for row in report["rows"]], [1, 3])
+        self.assertEqual(len(report["species"]), 1)
+        self.assertEqual(report["summary"]["rate"], 80)
+        page = self.client.get("/reports?site_id=001&species=nárra")
+        self.assertIn(b'<option value="1" selected>', page.data)
+        self.assertIn(b"Survival by species", page.data)
+        self.assertIn(b"&lt;b&gt;Assigned&lt;/b&gt;", page.data)
+        self.assertNotIn(b"<b>Assigned</b>", page.data)
+        self.assertIn("default-src 'self'", page.headers["Content-Security-Policy"])
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        download = self.client.get("/api/survival-reports/export.csv?site_id=2")
+        self.assertEqual(next(csv.DictReader(io.StringIO(download.text)))["site"], "'＝1+2")
+
     def test_rejected_sign_in_keeps_username_and_clears_password(self):
         token = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
         for username in ("testadmin", "unknown-account"):
@@ -167,6 +257,20 @@ class SystemTests(unittest.TestCase):
         self.headers = {}
         self.assertEqual(self.upload_photo(path).status_code, 403)
         self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_jpeg_upload_normalizes_orientation_and_strips_metadata(self):
+        self.login()
+        path = "/api/batches/1/photo"
+        original = Image.new("RGB", (40, 30), "green")
+        exif = original.getexif()
+        exif[274] = 6  # Rotate 90 degrees clockwise.
+        exif[315] = "Private camera owner"
+        content = io.BytesIO()
+        original.save(content, format="JPEG", exif=exif)
+        self.assertEqual(self.upload_photo(path, content.getvalue()).status_code, 200)
+        with Image.open(io.BytesIO(self.client.get(path).data)) as normalized:
+            self.assertEqual((normalized.format, normalized.size), ("WEBP", (30, 40)))
+            self.assertFalse(normalized.getexif())
 
     def test_photo_permissions_follow_assignments_and_visit_reporter(self):
         self.login()
@@ -311,5 +415,9 @@ class SystemTests(unittest.TestCase):
                 self.assertEqual(self.client.get("/api/species?q=Other").status_code, 503)
         with patch("services.gbif.urlopen", return_value=io.BytesIO(b'{"results":false}')):
             self.assertEqual(self.client.get("/api/species?q=Other").status_code, 503)
+        with patch("services.gbif.urlopen", return_value=io.BytesIO(
+            b'{"results":[null,{}, {"key":42,"scientificName":"Pterocarpus indicus"}]}')):
+            self.assertEqual(self.client.get("/api/species?q=Mixed").json["results"],
+                             [{"gbif_id": 42, "scientific_name": "Pterocarpus indicus", "status": ""}])
         with patch("services.gbif.urlopen", return_value=io.BytesIO(b'{"results":[]}')):
             self.assertEqual(self.client.get("/api/species?q=Other").json["results"], [])

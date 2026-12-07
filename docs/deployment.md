@@ -25,4 +25,6 @@ Render publishes 750 free instance hours per month per workspace, spin-down afte
 
 The live URL and cloud database verification are pending repository and hosting access.
 
+The Blueprint targets a demonstration service. Before a production rollout, provision individual staff credentials, set up sign-in rate limiting at the application or edge, and test backup and restore. Run a staging smoke test with the selected Render branch, Python version, and TLS-enabled database connection. Use dedicated staging credentials and a separate PostgreSQL database for the smoke test. Local PostgreSQL verification does not confirm the Render runtime, cloud database connectivity, or a SQLite-to-PostgreSQL data transfer.
+
 Field uploads persist in PostgreSQL in the `field_photo` table. App startup creates that table when absent. Include the database in the backup plan and verify that an uploaded image survives a restart and remains inaccessible to an unrelated Field Monitor.
