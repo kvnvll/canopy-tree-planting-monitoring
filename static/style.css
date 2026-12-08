@@ -211,6 +211,7 @@ figcaption { margin: .45rem 0; font-size: .82rem; }
 .signin-form .brand-mark { margin-bottom: 1rem; }
 .signin-form form { margin-top: 1.25rem; }
 .signin-form button { width: 100%; margin-top: .2rem; }
+.recovery-code { overflow-wrap: anywhere; user-select: all; }
 @media(max-width:1150px) { :root { --sidebar: 198px; } .shell { width: calc(100% - 2rem); } }
 @media(max-width:860px) {
   .app-body { padding-left: 0; }

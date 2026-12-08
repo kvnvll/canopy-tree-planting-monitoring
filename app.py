@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import (Flask, Response, g, has_request_context, jsonify, make_response, redirect, render_template, request,
+from flask import (Flask, Response, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request,
                    send_file, session, url_for)
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -17,7 +17,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.routing import IntegerConverter
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from models import (Batch, BatchSchedule, FieldPhoto, InspectionEdit, LoginSession, PipelineRun,
+from models import (AccountRecovery, Batch, BatchSchedule, FieldPhoto, InspectionEdit, LoginSession, PipelineRun,
                     ProgramSettings, Site, User, Visit, db)
 from pipeline.run import import_visits
 from services import gbif, monitoring, photos, reports
@@ -26,6 +26,7 @@ from services.rules import (MAX_INTEGER, RuleError, batch_values, find, integer,
 
 ROOT = Path(__file__).resolve().parent
 USERNAME = re.compile(r"[a-z0-9_.-]{3,80}")
+RECOVERY_CODE = re.compile(r"[a-zA-Z0-9_-]{43}")
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
 RESOURCE = {"sites": Site, "batches": Batch, "visits": Visit}
 FIELDS = {
@@ -108,6 +109,28 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def account_username(data):
+    username = text(data, "username", 80).casefold()
+    if not USERNAME.fullmatch(username):
+        raise RuleError("Use 3 to 80 letters, numbers, periods, underscores or hyphens for the username.")
+    return username
+
+
+def new_password(data):
+    password = data.get("password", "")
+    if not valid_password(password, 12):
+        raise RuleError("Password must contain 12 to 200 valid characters.")
+    if password != data.get("confirm_password"):
+        raise RuleError("The new passwords do not match.")
+    return password
+
+
+def replace_password(user, password):
+    user.password_hash = generate_password_hash(password)
+    db.session.execute(db.delete(LoginSession).where(LoginSession.user_id == user.id))
+    db.session.execute(db.delete(AccountRecovery).where(AccountRecovery.user_id == user.id))
+
+
 def revoke_session():
     token = session.get("auth")
     if token:
@@ -174,7 +197,7 @@ def create_app(config=None):
         if token:
             g.user = db.session.scalar(db.select(User).join(LoginSession).where(
                 LoginSession.token_hash == token_hash(token), LoginSession.expires_at > datetime.now(timezone.utc)))
-        if request.endpoint not in {"login", "architecture"} and request.endpoint:
+        if request.endpoint not in {"login", "forgot_password", "architecture"} and request.endpoint:
             if g.user is None:
                 if request.path.startswith("/api/"):
                     raise RuleError("Sign in to continue.", 401)
@@ -265,6 +288,90 @@ def create_app(config=None):
         save()
         session.clear()
         return redirect(url_for("login"))
+
+    @app.route("/account", methods=["GET", "POST"])
+    def my_account():
+        if g.user.role != "monitor":
+            raise RuleError("Field Monitor access is required.", 403)
+
+        error = None
+        status = 200
+        code = None
+        username = g.user.username
+        action = request.form.get("action")
+        if request.method == "POST":
+            if action == "profile":
+                username = request.form.get("username", "")[:80]
+            try:
+                # Coordinate account changes with sign-in, Admin resets and recovery.
+                user = db.session.scalar(db.select(User).where(User.id == g.user.id).with_for_update()
+                                         .execution_options(populate_existing=True))
+                active = db.session.scalar(db.select(LoginSession.token_hash).where(
+                    LoginSession.token_hash == token_hash(session["auth"]),
+                    LoginSession.expires_at > datetime.now(timezone.utc)))
+                if user is None or active is None:
+                    session.clear()
+                    return redirect(url_for("login"), code=303)
+
+                current_password = request.form.get("current_password", "")
+                if not valid_password(current_password, 1) or not check_password_hash(user.password_hash, current_password):
+                    raise RuleError("The current password is incorrect.")
+                if action == "profile":
+                    name = account_username(request.form)
+                    taken = db.session.scalar(db.select(User.id).where(User.username == name, User.id != user.id))
+                    if taken is not None:
+                        raise RuleError("That username is already in use.", 409)
+                    user.username = name
+                    save()
+                    flash("Username updated.")
+                    return redirect(url_for("my_account"), code=303)
+                if action == "password":
+                    replace_password(user, new_password(request.form))
+                    save()
+                    session.clear()
+                    flash("Password changed. Sign in with your new password.")
+                    return redirect(url_for("login"), code=303)
+                if action != "recovery":
+                    raise RuleError("Choose an account action.")
+                generated = secrets.token_urlsafe(32)
+                db.session.merge(AccountRecovery(user_id=user.id, code_hash=token_hash(generated)))
+                save()
+                code = generated
+            except RuleError as exc:
+                error, status = str(exc), exc.status
+
+        has_code = db.session.get(AccountRecovery, g.user.id) is not None
+        return render_template("account.html", username=username, error=error, action=action,
+                               recovery_code=code, has_code=has_code), status
+
+    @app.route("/forgot-password", methods=["GET", "POST"])
+    def forgot_password():
+        if g.user is not None:
+            return redirect(url_for("dashboard"))
+        error = None
+        status = 200
+        username = ""
+        if request.method == "POST":
+            supplied = request.form.get("username", "")
+            username = supplied[:80]
+            try:
+                code = request.form.get("recovery_code", "").strip()
+                name = supplied.strip().casefold()
+                user = None
+                if USERNAME.fullmatch(name) and RECOVERY_CODE.fullmatch(code):
+                    user = db.session.scalar(db.select(User).where(User.username == name, User.role == "monitor")
+                                             .with_for_update())
+                recovery = db.session.get(AccountRecovery, user.id) if user is not None else None
+                if recovery is None or not hmac.compare_digest(recovery.code_hash, token_hash(code)):
+                    raise RuleError("The username or recovery code is incorrect or the code has already been used.")
+                replace_password(user, new_password(request.form))
+                save()
+                session.clear()
+                flash("Password reset. Sign in with your new password.")
+                return redirect(url_for("login"), code=303)
+            except RuleError as exc:
+                error, status = str(exc), exc.status
+        return render_template("forgot_password.html", error=error, entered_username=username), status
 
     @app.get("/health")
     def health():
@@ -500,10 +607,8 @@ def create_app(config=None):
             save()
             return "", 204
         data = body()
-        username = text(data, "username", 80).casefold()
+        username = account_username(data)
         password = data.get("password", "")
-        if not USERNAME.fullmatch(username):
-            raise RuleError("Use 3 to 80 letters, numbers, periods, underscores or hyphens for the username.")
         if (user is None or password != "") and not valid_password(password, 12):
             raise RuleError("Password must contain 12 to 200 valid characters.")
         if user is None:
@@ -511,10 +616,11 @@ def create_app(config=None):
             db.session.add(user)
         user.username = username
         if password:
-            user.password_hash = generate_password_hash(password)
             if key is not None:
                 with db.session.no_autoflush:
-                    db.session.execute(db.delete(LoginSession).where(LoginSession.user_id == key))
+                    replace_password(user, password)
+            else:
+                user.password_hash = generate_password_hash(password)
         save()
         return jsonify(serialize(user)), 201 if key is None else 200
 

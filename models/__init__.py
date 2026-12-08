@@ -16,6 +16,11 @@ class LoginSession(db.Model):
     expires_at = db.Column(db.DateTime(timezone=True), nullable=False, index=True)
 
 
+class AccountRecovery(db.Model):
+    user_id = db.Column(db.ForeignKey(User.id, ondelete="CASCADE"), primary_key=True)
+    code_hash = db.Column(db.String(64), nullable=False)
+
+
 class Site(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)

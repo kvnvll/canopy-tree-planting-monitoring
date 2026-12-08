@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 import unittest
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from werkzeug.security import generate_password_hash
 from werkzeug.test import EnvironBuilder
 
 from app import create_app
-from models import Batch, FieldPhoto, LoginSession, Site, User, Visit, db
+from models import AccountRecovery, Batch, FieldPhoto, LoginSession, Site, User, Visit, db
 from pipeline.acquire import Acquire
 from pipeline.base import PipelineStage
 from pipeline.run import ImportContext
@@ -104,6 +105,86 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(self.visit(batch=2).status_code, 404)
         self.assertEqual(self.client.post("/api/visits", json={}).status_code, 403)
         self.assertEqual(self.client.get("/api/users").status_code, 403)
+
+    def test_monitor_updates_only_their_username(self):
+        self.assertEqual(self.client.get("/account").status_code, 302)
+        self.login()
+        self.assertEqual(self.client.get("/account").status_code, 403)
+        self.login("testmonitor", "monitor-test-only")
+        self.assertIn(b"My Account", self.client.get("/account").data)
+        form = {"action": "profile", "current_password": "monitor-test-only", "username": "testadmin"}
+        self.assertEqual(self.client.post("/account", data=form).status_code, 403)
+        self.assertEqual(self.client.post("/account", data=form, headers=self.headers).status_code, 409)
+        form.update(username="newmonitor", current_password="wrong-password")
+        self.assertEqual(self.client.post("/account", data=form, headers=self.headers).status_code, 400)
+        form.update(current_password="monitor-test-only", username=" NewMonitor ", user_id=1, role="admin")
+        result = self.client.post("/account", data=form, headers=self.headers, follow_redirects=True)
+        self.assertIn(b"Username updated.", result.data)
+        self.assertIn(b'value="newmonitor"', result.data)
+        self.assertEqual(self.client.get("/api/users").status_code, 403)
+        self.assertEqual([site["id"] for site in self.client.get("/api/sites").json], [1])
+        self.client = self.app.test_client()
+        self.login("newmonitor", "monitor-test-only")
+
+    def test_monitor_changes_password_and_revokes_sessions_and_recovery(self):
+        self.login("testmonitor", "monitor-test-only")
+        current = {"current_password": "monitor-test-only"}
+        issued = self.client.post("/account", data=dict(current, action="recovery"), headers=self.headers)
+        self.assertIn(b"New recovery code created.", issued.data)
+        name = self.app.config["SESSION_COOKIE_NAME"]
+        other = self.app.test_client()
+        other.set_cookie(name, self.client.get_cookie(name).value)
+        payload = dict(current, action="password", password="changed-password", confirm_password="mismatch")
+        self.assertEqual(self.client.post("/account", data=payload, headers=self.headers).status_code, 400)
+        self.assertEqual(other.get("/api/sites").status_code, 200)
+        payload["confirm_password"] = payload["password"]
+        response = self.client.post("/account", data=payload, headers=self.headers, follow_redirects=True)
+        self.assertIn(b"Password changed.", response.data)
+        self.assertEqual(other.get("/api/sites").status_code, 401)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(AccountRecovery, 2))
+        csrf = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
+        self.assertEqual(self.client.post("/login", headers={"X-CSRF-Token": csrf},
+                                         json={"username": "testmonitor", "password": current["current_password"]})
+                         .status_code, 401)
+        self.login("testmonitor", payload["password"])
+
+    def test_monitor_recovery_replaces_code_and_uses_it_once(self):
+        self.login("testmonitor", "monitor-test-only")
+        form = {"action": "recovery", "current_password": "monitor-test-only"}
+
+        def issue_code():
+            issued = self.client.post("/account", data=form, headers=self.headers)
+            self.assertEqual(issued.status_code, 200)
+            self.assertEqual(issued.headers["Cache-Control"], "private, no-store")
+            return re.search(rb'<code class="recovery-code">([^<]+)</code>', issued.data)[1].decode()
+
+        previous, current = issue_code(), issue_code()
+        self.assertNotEqual(previous, current)
+        self.assertNotIn(current.encode(), self.client.get("/account").data)
+        with self.app.app_context():
+            self.assertNotEqual(db.session.get(AccountRecovery, 2).code_hash, current)
+        signed_in = self.client
+        self.client = self.app.test_client()
+        self.assertIn(b"Reset password", self.client.get("/forgot-password").data)
+        csrf = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
+        headers = {"X-CSRF-Token": csrf}
+        form = {"username": "testmonitor", "recovery_code": previous,
+                "password": "recovered-password", "confirm_password": "recovered-password"}
+        self.assertEqual(self.client.post("/forgot-password", data=form).status_code, 403)
+        self.assertEqual(self.client.post("/forgot-password", headers=headers, data=form).status_code, 400)
+        form["recovery_code"] = current
+        self.assertEqual(self.client.post("/forgot-password", headers=headers,
+                                          data=dict(form, username="testadmin")).status_code, 400)
+        self.assertEqual(self.client.post("/forgot-password", headers=headers,
+                                          data=dict(form, confirm_password="mismatch")).status_code, 400)
+        reset = self.client.post("/forgot-password", headers=headers, data=form, follow_redirects=True)
+        self.assertIn(b"Password reset.", reset.data)
+        self.assertEqual(signed_in.get("/api/sites").status_code, 401)
+        csrf = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
+        self.assertEqual(self.client.post("/forgot-password", headers={"X-CSRF-Token": csrf}, data=form)
+                         .status_code, 400)
+        self.login("testmonitor", form["password"])
 
     def test_head_and_invalid_record_paths_do_not_enter_write_handlers(self):
         self.login()
