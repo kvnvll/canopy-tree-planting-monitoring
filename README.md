@@ -141,11 +141,14 @@ If `py` is unavailable, run `-m venv .venv` with a full Python 3.11+ installatio
 | Variable | Use |
 | --- | --- |
 | SECRET_KEY | Random signing secret. At least 32 characters when hosted. Local fallback changes on restart |
-| DATABASE_URL | Blank for local instance/trees.sqlite, Neon TLS PostgreSQL URI when hosted |
+| DATABASE_URL | Neon TLS PostgreSQL URL. Copy it to the Render environment for hosting or use a Git-ignored `.env.local` for local access to Neon. Leave it unset to use `instance/trees.sqlite`. |
+| DATABASE_URL_UNPOOLED | Optional direct Neon PostgreSQL URL for schema setup. Use the URL for the same branch, database and role as `DATABASE_URL`. |
 | SESSION_COOKIE_SECURE | 0 locally, 1 with HTTPS hosting |
 | DEMO_ADMIN_PASSWORD | Password to hash when creating demo admins, minimum 12 characters |
 | DEMO_MONITOR_PASSWORD | Password to hash when creating demo monitors, minimum 12 characters |
 | PORT | Local 5000 default, assigned by Render when hosted |
+
+The app reads environment variables first, then `.env.local`, then `.env`. A local server with Neon configured will read and write that Neon branch.
 
 ## 12. Database and seed accounts
 

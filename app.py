@@ -10,7 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import (Flask, Response, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request,
                    send_file, session, url_for)
-from sqlalchemy import event
+from sqlalchemy import create_engine, event, make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload
 from werkzeug.exceptions import HTTPException
@@ -37,6 +37,7 @@ FIELDS = {
     User: ("username", "role"),
     PipelineRun: ("actor_id", "started", "stages", "rejected", "summary"),
 }
+load_dotenv(ROOT / ".env.local")
 load_dotenv(ROOT / ".env")
 
 
@@ -157,11 +158,40 @@ def sqlite_begin(connection):
     connection.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
 
 
+def postgres_driver(url):
+    return re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", url)
+
+
+def initialize_schema(engine):
+    schema_engine = engine
+    direct = os.getenv("DATABASE_URL_UNPOOLED")
+    if engine.dialect.name == "postgresql" and direct:
+        runtime_url = engine.url
+        direct_url = make_url(postgres_driver(direct))
+        # An explicit runtime override can point at a different branch or database.
+        if (direct_url.get_backend_name() == "postgresql"
+                and (runtime_url.host or "").replace("-pooler.", ".", 1) == direct_url.host
+                and (runtime_url.port or 5432) == (direct_url.port or 5432)
+                and runtime_url.database == direct_url.database
+                and runtime_url.username == direct_url.username):
+            schema_engine = create_engine(direct_url)
+
+    try:
+        # New features use additive tables. Serialize schema creation across startup workers.
+        with schema_engine.connect().execution_options(schema_upgrade=True) as connection, connection.begin():
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(27262026)")
+            db.metadata.create_all(connection)
+    finally:
+        if schema_engine is not engine:
+            schema_engine.dispose()
+
+
 def create_app(config=None):
     app = Flask(__name__)
     app.url_map.converters["int"] = RecordIDConverter
     database = os.getenv("DATABASE_URL") or "sqlite:///trees.sqlite"
-    database = re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", database)
+    database = postgres_driver(database)
     secure = os.getenv("SESSION_COOKIE_SECURE") == "1"
     secret = os.getenv("SECRET_KEY")
     if secure and (not secret or len(secret) < 32 or not database.startswith("postgresql+psycopg://")):
@@ -176,11 +206,7 @@ def create_app(config=None):
         if db.engine.dialect.name == "sqlite":
             event.listen(db.engine, "connect", sqlite_connection)
             event.listen(db.engine, "begin", sqlite_begin)
-        # New features use additive tables. Serialize schema creation across startup workers.
-        with db.engine.connect().execution_options(schema_upgrade=True) as connection, connection.begin():
-            if connection.dialect.name == "postgresql":
-                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(27262026)")
-            db.metadata.create_all(connection)
+        initialize_schema(db.engine)
 
     @app.before_request
     def protect():
