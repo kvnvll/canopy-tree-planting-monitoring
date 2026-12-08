@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}My Account{% endblock %}
+{% block content %}
+<div class="hero"><div><h1>My Account</h1><p>Manage your Field Monitor sign-in details.</p></div></div>
+{% for notice in get_flashed_messages() %}<p role="status">{{ notice }}</p>{% endfor %}
+{% if error and action not in ('profile', 'password', 'recovery') %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<div class="split-panels">
+  <section class="panel">
+    <h2>Edit profile</h2>
+    {% if error and action == 'profile' %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="action" value="profile">
+      <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="80" required value="{{ username }}"></label>
+      <label>Current password<input name="current_password" type="password" autocomplete="current-password" maxlength="200" required></label>
+      <button>Save username</button>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>Change password</h2>
+    <p class="muted">Use at least 12 characters. Save a fresh recovery code after you sign back in.</p>
+    {% if error and action == 'password' %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="action" value="password">
+      <input type="hidden" name="username" autocomplete="username" value="{{ g.user.username }}">
+      <label>Current password<input name="current_password" type="password" autocomplete="current-password" maxlength="200" required></label>
+      <label>New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
+      <label>Confirm new password<input name="confirm_password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
+      <button>Change password</button>
+    </form>
+  </section>
+</div>
+<section class="panel">
+  <h2>Password recovery</h2>
+  {% if error and action == 'recovery' %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if recovery_code %}
+    <p role="status">New recovery code created. Save it now in a password manager or another safe place. Canopy only shows it here.</p>
+    <p><code class="recovery-code">{{ recovery_code }}</code></p>
+  {% else %}
+    <p class="muted">Save a one-time recovery code to reset your password from the sign-in page. Creating a new code replaces your previous one.</p>
+    <p>{{ 'A recovery code is active.' if has_code else 'You have no active recovery code.' }}</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="action" value="recovery">
+      <input type="hidden" name="username" autocomplete="username" value="{{ g.user.username }}">
+      <label>Current password<input name="current_password" type="password" autocomplete="current-password" maxlength="200" required></label>
+      <button>{{ 'Replace recovery code' if has_code else 'Generate recovery code' }}</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

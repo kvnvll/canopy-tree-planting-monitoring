@@ -176,7 +176,8 @@ class MigrationTests(unittest.TestCase):
                 db.session.add(Batch(site=site, species="Narra", planted=100, planted_on=date(2025, 1, 1)))
                 db.session.commit()
                 with db.engine.begin() as connection:
-                    for table in ("batch_schedule", "program_settings", "inspection_edit", "login_session"):
+                    for table in ("batch_schedule", "program_settings", "inspection_edit", "login_session",
+                                  "account_recovery"):
                         connection.exec_driver_sql("DROP TABLE " + table)
                 db.engine.dispose()
             for _ in range(2):
@@ -184,7 +185,8 @@ class MigrationTests(unittest.TestCase):
                 with upgraded.app_context():
                     self.assertEqual(db.session.get(Batch, 1).site.name, "Legacy")
                     self.assertIsNone(db.session.get(Batch, 1).inspection_interval_days)
-                    self.assertTrue({"batch_schedule", "program_settings", "inspection_edit", "login_session"}
+                    self.assertTrue({"batch_schedule", "program_settings", "inspection_edit", "login_session",
+                                     "account_recovery"}
                                     <= set(inspect(db.engine).get_table_names()))
                     db.session.remove()
                     db.engine.dispose()

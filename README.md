@@ -12,6 +12,7 @@ Field reports can double-count seedlings when several observations describe the 
 
 - Admin creates Field Monitor accounts, assigns sites and manages planting and inspection records.
 - Monitors can view assigned sites and batches, submit a visit or import observations, and view scoped reports.
+- **My Account** lets Field Monitors update their username, change their password, and generate a one-time recovery code. Save the code in a safe place and use **Forgot password?** on the sign-in page if needed. Password changes and resets end existing sessions and invalidate the old code. Monitors without a saved code can ask an Admin to reset their password.
 - Filters cover date, site and species. Reports offer a chart, batch table, inspection history, CSV and print layout.
 - Batch forms offer GBIF candidates with manual entry available.
 - Sites, batches, and visits support optional field photos with captions and authorized replacement or removal. Dashboard trend, breakdowns, and activity follow the active report scope.

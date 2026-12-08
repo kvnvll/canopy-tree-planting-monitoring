@@ -22,6 +22,7 @@
     {% endfor %}
     <p class="nav-label">Project</p>
     {% if g.user.role == 'admin' %}<a href="/records/users" {% if request.path == '/records/users' %}aria-current="page"{% endif %}><span aria-hidden="true">♙</span>User accounts</a><a href="/monitoring/settings" {% if request.path == "/monitoring/settings" %}aria-current="page"{% endif %}><span aria-hidden="true">⚙</span>Monitoring settings</a>{% endif %}
+    {% if g.user.role == 'monitor' %}<a href="{{ url_for('my_account') }}" {% if request.endpoint == 'my_account' %}aria-current="page"{% endif %}><span aria-hidden="true">♙</span>My Account</a>{% endif %}
     <a href="/architecture" {% if request.path == '/architecture' %}aria-current="page"{% endif %}><span aria-hidden="true">◇</span>Architecture</a>
     <a href="/compare" {% if request.path == '/compare' %}aria-current="page"{% endif %}><span aria-hidden="true">◫</span>Before and after</a>
     <a href="/help" {% if request.path == '/help' %}aria-current="page"{% endif %}><span aria-hidden="true">?</span>How to use Canopy</a>
