@@ -215,4 +215,5 @@ OpenAI Codex generated the first pass from the supplied single prompt, implement
 | --- | --- | --- |
 | Pending group roster | Pending | Pending individual ownership |
 
+
 This workspace has a dedicated local repository on `main`. Each member should use their own GitHub account and feature branch, make descriptive commits on the work they personally completed, open a pull request, and ask a teammate to review it before merging. Real contribution and review evidence is pending. Invite the instructor if the repository is private.
