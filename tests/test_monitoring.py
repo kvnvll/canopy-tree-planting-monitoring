@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from datetime import date
@@ -14,6 +15,7 @@ from werkzeug.security import generate_password_hash
 from app import create_app
 from models import Batch, InspectionEdit, Site, User, Visit, db
 from services.monitoring import schedule
+from services.reports import PANGASINAN_LOCALITIES
 
 
 class ScheduleTests(unittest.TestCase):
@@ -40,8 +42,8 @@ class MonitoringTests(unittest.TestCase):
             monitor = User(username="monitor", password_hash=password_hash, role="monitor")
             db.session.add_all([admin, monitor])
             db.session.flush()
-            site = Site(name="Assigned site", municipality="Town", barangay="A", monitor_id=monitor.id)
-            private = Site(name="Private site", municipality="Town", barangay="B")
+            site = Site(name="Assigned site", municipality="Lingayen", barangay="A", monitor_id=monitor.id)
+            private = Site(name="Private site", municipality="Lingayen", barangay="B")
             for species, location in [("Narra", site), ("Molave", private), ("Banaba", site)]:
                 db.session.add(Batch(site=location, species=species, planted=100, planted_on=date(2025, 1, 1)))
             db.session.commit()
@@ -61,9 +63,9 @@ class MonitoringTests(unittest.TestCase):
     def change(self, url, **data):
         return self.client.put(url, json=data, headers=self.headers)
 
-    def visit(self, when, alive, batch=1, notes="Original notes"):
+    def visit(self, when, alive, batch=1, notes="Original notes", dead=10):
         response = self.client.post("/api/visits", headers=self.headers, json={
-            "batch_id":batch, "visited_on":when, "alive":alive, "dead":10, "notes":notes})
+            "batch_id":batch, "visited_on":when, "alive":alive, "dead":dead, "notes":notes})
         self.assertEqual(response.status_code, 201)
         return response.json["id"]
 
@@ -72,13 +74,17 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         return {row["batch_id"]:row for row in result.json["rows"]}
 
-    def set_options(self, interval_days="20", threshold="70"):
+    def set_options(self, interval_days="20", threshold="70", warning_threshold="50"):
         return self.client.post("/monitoring/settings", headers=self.headers, data={
-            "interval_days":interval_days, "threshold":threshold})
+            "interval_days":interval_days, "threshold":threshold,
+            "warning_threshold":warning_threshold})
 
     def test_latest_by_date_backdated_correction_deletion_and_override(self):
         self.login("admin")
-        self.assertEqual(self.set_options().status_code, 302)
+        settings_saved = self.set_options()
+        self.assertEqual(settings_saved.status_code, 302)
+        settings_page = self.client.get(settings_saved.headers["Location"])
+        self.assertIn(b'data-app-notification="Monitoring settings saved successfully."', settings_page.data)
         self.assertEqual(self.rows()[1]["due_date"], "2025-01-21")
         visit_id = self.visit("2025-02-12", 70)
         self.visit("2025-02-02", 80)
@@ -119,6 +125,88 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn(b"Assigned site", follow_up.data)
         self.assertNotIn(b"Private site", follow_up.data)
         self.assertEqual(self.client.get("/follow-up?site_id=2").status_code, 404)
+
+    def test_site_coordinates_are_validated(self):
+        self.login("admin")
+        site = self.client.get("/api/sites/1").json
+        site.update(latitude=91, longitude=181)
+        self.assertEqual(self.change("/api/sites/1", **site).status_code, 400)
+        site.update(latitude=14.5, longitude=None)
+        self.assertEqual(self.change("/api/sites/1", **site).status_code, 400)
+
+    def test_site_editor_uses_complete_pangasinan_location_dropdown_data(self):
+        self.login("admin")
+        page = self.client.get("/records/sites")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'<select name="municipality" required>', page.data)
+        self.assertIn(b'<select name="barangay" required disabled>', page.data)
+        self.assertIn(b'id="site-search-coordinate-preview"', page.data)
+        choices = self.client.get("/static/pangasinan_locations.json")
+        self.assertEqual(choices.status_code, 200)
+        data = json.loads(choices.data)
+        choices.close()
+        self.assertEqual({item["name"] for item in data["municipalities"]}, PANGASINAN_LOCALITIES)
+        self.assertEqual(sum(len(item["barangays"]) for item in data["municipalities"]), 1364)
+        dagupan = next(item for item in data["municipalities"] if item["name"] == "Dagupan City")
+        self.assertIn("Barangay I", dagupan["barangays"])
+        self.assertIn("Bonuan Gueset", dagupan["barangays"])
+
+    def test_pangasinan_map_uses_latest_reports_and_site_permissions(self):
+        self.assertEqual(len(PANGASINAN_LOCALITIES), 48)
+        self.assertIn("Dagupan City", PANGASINAN_LOCALITIES)
+        self.assertIn("San Fabian", PANGASINAN_LOCALITIES)
+        self.assertNotIn("City", PANGASINAN_LOCALITIES)
+        self.assertEqual(self.client.get("/api/planting-sites/map").status_code, 401)
+        self.login("admin")
+        with self.app.app_context():
+            monitor = db.session.scalar(db.select(User).filter_by(username="monitor"))
+            db.session.add(Site(name="Dagupan site", municipality="Dagupan", barangay="A", monitor_id=monitor.id))
+            db.session.commit()
+        site = self.client.get("/api/sites/1").json
+        site.update(latitude=16.02, longitude=120.23)
+        self.assertEqual(self.change("/api/sites/1", **site).status_code, 200)
+        self.visit("2025-02-01", 80, batch=1)
+        result = self.client.get("/api/planting-sites/map?as_of=2025-02-02")
+        self.assertEqual(result.status_code, 200)
+        by_id = {site["id"]: site for site in result.json["sites"]}
+        self.assertEqual(by_id[3]["municipality"], "Dagupan")
+        self.assertEqual(by_id[1]["status"], "danger")
+        self.assertEqual(by_id[1]["survival_rate"], 40)
+        self.assertEqual(by_id[1]["planted"], 200)
+        self.assertEqual(by_id[1]["unaccounted"], 10)
+        self.assertEqual(by_id[1]["latest_inspection"], "2025-02-01")
+        self.assertEqual(by_id[2]["status"], "no_data")
+        self.assertIsNone(by_id[2]["latitude"])
+        self.visit("2025-02-02", 90, batch=3)
+        self.assertEqual(self.client.get("/api/planting-sites/map?as_of=2025-02-02").json["sites"][0]["status"], "healthy")
+        self.visit("2025-02-03", 20, batch=3, dead=0)
+        updated = self.client.get("/api/planting-sites/map?as_of=2025-02-03").json["sites"][0]
+        self.assertEqual((updated["status"], updated["survival_rate"]), ("moderate", 50))
+        self.assertEqual(self.set_options(threshold="80", warning_threshold="60").status_code, 302)
+        configured = self.client.get("/api/planting-sites/map?as_of=2025-02-03").json
+        self.assertEqual(configured["thresholds"], {"healthy": 80.0, "warning": 60.0})
+        self.login("monitor")
+        scoped = self.client.get("/api/planting-sites/map?as_of=2025-02-02")
+        self.assertEqual([site["name"] for site in scoped.json["sites"]], ["Assigned site", "Dagupan site"])
+        map_page = self.client.get("/mapping")
+        self.assertEqual(map_page.status_code, 200)
+        self.assertIn(b"Pangasinan planting map", map_page.data)
+        self.assertIn("Boundary © geoBoundaries", map_page.get_data(as_text=True))
+        self.assertIn(b"map-location-warning", map_page.data)
+        self.assertIn(b'data-municipal-boundary="https://www.geoboundaries.org/api/current/gbOpen/PHL/ADM3/"', map_page.data)
+        self.assertIn(b"San Fabian", map_page.data)
+        self.assertIn("https://tile.openstreetmap.org", map_page.headers["Content-Security-Policy"])
+        self.assertIn("https://server.arcgisonline.com", map_page.headers["Content-Security-Policy"])
+        self.assertIn("style-src-attr 'unsafe-inline'", map_page.headers["Content-Security-Policy"])
+        map_script = self.client.get("/static/mapping.js")
+        self.assertIn(b"https://tile.openstreetmap.org/{z}/{x}/{y}.png", map_script.data)
+        self.assertIn(b"World_Street_Map/MapServer/tile/{z}/{y}/{x}", map_script.data)
+        self.assertNotIn(b"CARTO_API_KEY", map_script.data)
+        map_script.close()
+        demo_page = self.client.get("/mapping?demo=1")
+        self.assertEqual(demo_page.status_code, 200)
+        self.assertIn(b"Presentation examples only", demo_page.data)
+        self.assertIn(b"data-demo=\"yes\"", demo_page.data)
 
     def test_admin_audit_requires_reason_and_rolls_back_on_history_failure(self):
         self.login("admin")

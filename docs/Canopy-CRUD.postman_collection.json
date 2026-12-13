@@ -1,0 +1,392 @@
+{
+  "info": {
+    "name": "Canopy - Planting Site CRUD",
+    "description": "Run requests 01 through 07 in order. In Variables, set the local value of admin_password and check base_url against the Flask terminal. Keep Postman's cookie jar enabled. The collection creates, reads, updates, and deletes one standalone demo site.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:5050",
+      "type": "string",
+      "description": "Address shown by the local Flask server, without a trailing slash."
+    },
+    {
+      "key": "admin_username",
+      "value": "admin01",
+      "type": "string",
+      "description": "Username of your local demo admin."
+    },
+    {
+      "key": "admin_password",
+      "value": "",
+      "type": "string",
+      "description": "Set only the local value to your demo admin password."
+    },
+    {
+      "key": "login_csrf",
+      "value": "",
+      "type": "string",
+      "description": "Set by request 01."
+    },
+    {
+      "key": "session_csrf",
+      "value": "",
+      "type": "string",
+      "description": "Set by request 02."
+    },
+    {
+      "key": "site_id",
+      "value": "",
+      "type": "string",
+      "description": "Set by request 03."
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Get login token",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", function () { pm.expect(pm.response.code).to.equal(200); });",
+              "if (pm.response.code === 200) {",
+              "    const token = pm.response.json().csrf;",
+              "    pm.test(\"Response contains a CSRF token\", function () { pm.expect(token).to.be.a(\"string\").and.not.empty; });",
+              "    if (typeof token === \"string\" && token.length) pm.collectionVariables.set(\"login_csrf\", token);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/login",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "login"
+          ]
+        }
+      }
+    },
+    {
+      "name": "02 - Sign in as admin",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.unset(\"session_csrf\");",
+              "pm.collectionVariables.unset(\"site_id\");",
+              "const username = pm.collectionVariables.get(\"admin_username\");",
+              "const password = pm.collectionVariables.get(\"admin_password\");",
+              "pm.variables.set(\"login_body\", JSON.stringify({ username, password }));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", function () { pm.expect(pm.response.code).to.equal(200); });",
+              "if (pm.response.code === 200) {",
+              "    pm.test(\"Signed in as admin\", function () { pm.expect(pm.response.json().user.role).to.equal(\"admin\"); });",
+              "    const token = pm.response.json().csrf;",
+              "    pm.test(\"Response contains a CSRF token\", function () { pm.expect(token).to.be.a(\"string\").and.not.empty; });",
+              "    if (typeof token === \"string\" && token.length) pm.collectionVariables.set(\"session_csrf\", token);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{login_csrf}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/login",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "login"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{{login_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "03 - CREATE demo site",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.unset(\"site_id\");"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", function () { pm.expect(pm.response.code).to.equal(201); });",
+              "if (pm.response.code === 201) {",
+              "    const site = pm.response.json();",
+              "    pm.test(\"Response contains a numeric site ID\", function () { pm.expect(Number.isInteger(site.id)).to.equal(true); });",
+              "    pm.test(\"Site has the expected name\", function () { pm.expect(site.name).to.equal(\"Postman Demo Site\"); });",
+              "    if (Number.isInteger(site.id)) pm.collectionVariables.set(\"site_id\", String(site.id));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{session_csrf}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/sites",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "sites"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman Demo Site\",\n  \"municipality\": \"Lingayen\",\n  \"barangay\": \"Training Zone 1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "04 - READ demo site",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", function () { pm.expect(pm.response.code).to.equal(200); });",
+              "if (pm.response.code === 200) {",
+              "    const site = pm.response.json();",
+              "    pm.test(\"Site ID matches the created site\", function () { pm.expect(String(site.id)).to.equal(pm.collectionVariables.get(\"site_id\")); });",
+              "    pm.test(\"Site has the expected name\", function () { pm.expect(site.name).to.equal(\"Postman Demo Site\"); });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/sites/{{site_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "sites",
+            "{{site_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "05 - UPDATE demo site",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", function () { pm.expect(pm.response.code).to.equal(200); });",
+              "if (pm.response.code === 200) {",
+              "    const site = pm.response.json();",
+              "    pm.test(\"Site ID matches the created site\", function () { pm.expect(String(site.id)).to.equal(pm.collectionVariables.get(\"site_id\")); });",
+              "    pm.test(\"Site has the expected name\", function () { pm.expect(site.name).to.equal(\"Postman Demo Site Updated\"); });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{session_csrf}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/sites/{{site_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "sites",
+            "{{site_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman Demo Site Updated\",\n  \"municipality\": \"Lingayen\",\n  \"barangay\": \"Training Zone 1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "06 - DELETE demo site",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 204\", function () { pm.expect(pm.response.code).to.equal(204); });",
+              "if (pm.response.code === 204) {",
+              "    pm.test(\"Response body is empty\", function () { pm.expect(pm.response.text()).to.equal(\"\"); });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{session_csrf}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/sites/{{site_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "sites",
+            "{{site_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "07 - Verify demo site was deleted",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", function () { pm.expect(pm.response.code).to.equal(404); });",
+              "if (pm.response.code === 404) {",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/sites/{{site_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "sites",
+            "{{site_id}}"
+          ]
+        }
+      }
+    }
+  ]
+}

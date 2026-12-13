@@ -5,26 +5,31 @@
 <meta name="csrf-token" content="{{ session.csrf }}">
 <title>{% block title %}Tree Planting Program{% endblock %} · Canopy</title>
 <link rel="icon" href="{{ url_for('static', filename='images/mark.png') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-<script defer src="{{ url_for('static', filename='app.js') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='canopy-pipeline-icons-20261213-1') }}">
+<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='mapping.js', v='leaflet-osm-esri-20261213-2') }}"></script>
+<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='app.js', v='canopy-notifications-20261213-1') }}"></script>
 </head>
 <body class="{{ 'app-body' if g.user else 'public-body' }}">
 <a class="skip" href="#content">Skip to content</a>
-{% macro brand() %}<a class="brand" href="/" aria-label="Canopy dashboard"><span class="brand-mark" aria-hidden="true">❧</span><span><strong>Canopy</strong><small>PLANTING PROGRAM</small></span></a>{% endmacro %}
+<div class="app-notification" id="app-notification" hidden>
+  <span id="app-notification-message" role="status" aria-live="polite" aria-atomic="true"></span>
+  <button type="button" class="secondary compact" id="app-notification-dismiss">Dismiss</button>
+</div>
+{% macro brand() %}<a class="brand" href="/" aria-label="Canopy dashboard"><span class="brand-mark" aria-hidden="true">&#9827;</span><span><strong>Canopy</strong><small>PLANTING PROGRAM</small></span></a>{% endmacro %}
 {% if g.user %}
-<header class="topbar"><div><button type="button" class="menu-button secondary" aria-expanded="false" aria-controls="mobile-nav" id="menu-toggle">☰ <span>Menu</span></button><span class="top-label">Tree Planting Monitoring</span></div><span class="role-badge">{{ 'Administrator' if g.user.role == 'admin' else 'Field Monitor' }}</span></header>
+<header class="topbar"><div><button type="button" class="menu-button secondary" aria-expanded="false" aria-controls="mobile-nav" id="menu-toggle">&#9776; <span>Menu</span></button>{% block topbar_content %}<span class="top-label">Tree Planting Monitoring</span>{% endblock %}</div>{% block topbar_actions %}<span class="role-badge">{{ 'Administrator' if g.user.role == 'admin' else 'Field Monitor' }}</span>{% endblock %}</header>
 <aside class="sidebar" id="mobile-nav" aria-label="Workspace menu">
   {{ brand() }}
   <nav aria-label="Main navigation">
     <p class="nav-label">Workspace</p>
-    {% for path, name, icon in [('/', 'Dashboard', '▦'),('/reports','Survival reports','▥'),('/records/sites','Planting sites','⌖'),('/records/batches','Planting batches','♧'),('/records/visits','Inspections','✓'),('/follow-up','Follow-up','◷'),('/pipeline','Import pipeline','⇥')] %}
-    <a href="{{ path }}" {% if request.path == path or (path == '/records/sites' and request.path.startswith('/sites/')) or (path == '/records/batches' and request.path.startswith('/batches/')) %}aria-current="page"{% endif %}><span aria-hidden="true">{{ icon }}</span>{{ name }}</a>
+    {% for path, name, icon in [('/', 'Dashboard', '&#9638;'),('/reports','Survival reports','&#9641;'),('/mapping','Pangasinan map','&#8982;'),('/records/sites','Planting sites','&#8982;'),('/records/batches','Planting batches','&#9827;'),('/records/visits','Inspections','&#10003;'),('/follow-up','Follow-up','&#9719;'),('/pipeline','Import pipeline','&#8629;')] %}
+    <a href="{{ path }}" {% if request.path == path or (path == '/records/sites' and request.path.startswith('/sites/')) or (path == '/records/batches' and request.path.startswith('/batches/')) %}aria-current="page"{% endif %}><span aria-hidden="true">{{ icon|safe }}</span>{{ name }}</a>
     {% endfor %}
     <p class="nav-label">Project</p>
-    {% if g.user.role == 'admin' %}<a href="/records/users" {% if request.path == '/records/users' %}aria-current="page"{% endif %}><span aria-hidden="true">♙</span>User accounts</a><a href="/monitoring/settings" {% if request.path == "/monitoring/settings" %}aria-current="page"{% endif %}><span aria-hidden="true">⚙</span>Monitoring settings</a>{% endif %}
-    {% if g.user.role == 'monitor' %}<a href="{{ url_for('my_account') }}" {% if request.endpoint == 'my_account' %}aria-current="page"{% endif %}><span aria-hidden="true">♙</span>My Account</a>{% endif %}
-    <a href="/architecture" {% if request.path == '/architecture' %}aria-current="page"{% endif %}><span aria-hidden="true">◇</span>Architecture</a>
-    <a href="/compare" {% if request.path == '/compare' %}aria-current="page"{% endif %}><span aria-hidden="true">◫</span>Before and after</a>
+    {% if g.user.role == 'admin' %}<a href="/records/users" {% if request.path == '/records/users' %}aria-current="page"{% endif %}><span aria-hidden="true">&#9818;</span>User accounts</a><a href="/monitoring/settings" {% if request.path == "/monitoring/settings" %}aria-current="page"{% endif %}><span aria-hidden="true">&#9881;</span>Monitoring settings</a>{% endif %}
+    {% if g.user.role == 'monitor' %}<a href="{{ url_for('my_account') }}" {% if request.endpoint == 'my_account' %}aria-current="page"{% endif %}><span aria-hidden="true">&#9817;</span>My Account</a>{% endif %}
+    <a href="/architecture" {% if request.path == '/architecture' %}aria-current="page"{% endif %}><span aria-hidden="true">&#9671;</span>Architecture</a>
+    <a href="/compare" {% if request.path == '/compare' %}aria-current="page"{% endif %}><span aria-hidden="true">&#9675;</span>Before and after</a>
     <a href="/help" {% if request.path == '/help' %}aria-current="page"{% endif %}><span aria-hidden="true">?</span>How to use Canopy</a>
   </nav>
   <div class="profile"><span class="avatar" aria-hidden="true">{{ g.user.username[:1]|upper }}</span><div><strong>{{ g.user.username }}</strong><small>{{ 'Admin' if g.user.role == 'admin' else 'Field Monitor' }}</small></div></div>

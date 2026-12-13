@@ -1,14 +1,168 @@
-{% extends "base.html" %}{% block content %}
-<div class="hero"><div><p class="eyebrow">DATA OPERATIONS</p><h1>Monitoring CSV pipeline</h1><p>Load field observations and review the outcome of each stage.</p></div></div>
-<section class="panel"><ol class="flow">{% for stage in ['Acquire','Validate','Clean','Process','Store','Serve / Visualize'] %}<li>{{ stage }}</li>{% endfor %}</ol><p>Validation, cleaning and storage route rejected rows to the run log. GBIF enriches batch records through the batch form.</p></section>
-<section class="panel"><h2>Import visits</h2>
-<p>Use the batch ID from <a href="{{ url_for('records', resource='batches') }}">Planting batches</a>, a visit date in YYYY-MM-DD format, and whole-number counts for alive and dead seedlings.</p>
-<p>Required columns: <code>batch_id, visited_on, alive, dead</code>. Optional: <code>notes</code>. Maximum 5,000 rows and 2 MB per request.</p>
-<p><a href="{{ url_for('sample_visits') }}">Download sample CSV</a> <small>Update the sample batch IDs and dates for your records before uploading.</small></p>
-<form method="post" enctype="multipart/form-data" id="import-form"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Visit CSV<input name="file" type="file" accept=".csv,text/csv" required></label><button>Run import</button></form></section>
-<section class="panel"><h2>Latest run</h2>{% if run %}<p>Run #{{ run.id }} · {{ run.started }} UTC · {{ run.rejected|length }} rejection(s)</p><div class="table-scroll" tabindex="0" role="region" aria-label="Pipeline stage results"><table><thead><tr>{% for label in ['Stage','Status','Records in','Records out','Errors','Duration (ms)'] %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead><tbody>{% for stage in run.stages %}<tr><td>{{ stage.stage }}</td><td><span class="pill {{ 'amber' if stage.errors else '' }}">{{ stage.status }}</span></td><td>{{ stage.records_in }}</td><td>{{ stage.records_out }}</td><td>{{ stage.errors }}</td><td>{{ stage.milliseconds }}</td></tr>{% endfor %}</tbody></table></div>
-{% set accepted = run.stages|selectattr('stage','equalto','Store')|map(attribute='records_out')|first|default(0) %}
-{% set rejected = run.rejected|length %}
-<p class="import-result" role="status"><strong>{{ accepted }} {{ 'visit' if accepted == 1 else 'visits' }} accepted</strong> · {{ rejected }} {{ 'rejected entry' if rejected == 1 else 'rejected entries' }}</p>
-{% if run.rejected %}<h3>Rejected rows</h3><p>Use the line numbers to correct the CSV, then upload the corrected rows. Keep the header row. Leave out rows already imported successfully.</p><ul class="record-list">{% for item in run.rejected %}<li>Line {{ item.line }} — {{ item.reason }}</li>{% endfor %}</ul>{% endif %}{% else %}<p>No imports yet. Download the sample or upload your first CSV to see the results.</p>{% endif %}</section>
+{% extends "base.html" %}
+{% block content %}
+{% macro stage_status(run, names) %}
+  {% if run %}
+    <div class="pipeline-stage-status">
+      {% for stage in run.stages if stage.stage in names %}
+        <span><strong>{{ stage.stage }}:</strong> {{ stage.records_out }} passed / {{ stage.errors }} rejected</span>
+      {% endfor %}
+    </div>
+  {% else %}
+    <small class="pipeline-stage-status">Waiting for the first CSV run.</small>
+  {% endif %}
+{% endmacro %}
+{% macro pipeline_icon(name) %}
+  <svg class="pipeline-node-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {% if name == 'file' %}
+      <path d="M14 5h14l8 8v30H14z"/><path d="M28 5v9h8M19 22h12M19 28h12M19 34h8"/>
+    {% elif name == 'workflow' %}
+      <circle cx="24" cy="24" r="7"/><circle cx="24" cy="24" r="2"/><path d="M24 5v6m0 26v6M5 24h6m26 0h6M10.6 10.6l4.2 4.2m18.4 18.4 4.2 4.2m0-26.8-4.2 4.2m-18.4 18.4-4.2 4.2"/>
+    {% elif name == 'constraints' %}
+      <path d="m8 13 3 3 6-7m4 5h19M8 27l3 3 6-7m4 5h19M8 40l3 3 6-7m4 5h19"/>
+    {% elif name == 'execute' %}
+      <circle cx="24" cy="24" r="18"/><path d="m20 16 13 8-13 8z"/>
+    {% elif name == 'metadata' %}
+      <path d="M13 5h16l8 8v30H13z"/><path d="M29 5v9h8M19 22h12M19 28h12M19 34h7"/>
+    {% elif name == 'revision' %}
+      <path d="M8 18V8m0 0h10M8 8l7 7a16 16 0 1 1-3 17"/>
+      <path d="M24 15v10l7 4"/>
+    {% elif name == 'database' %}
+      <ellipse cx="24" cy="10" rx="15" ry="5"/><path d="M9 10v28c0 3 7 5 15 5s15-2 15-5V10"/>
+      <path d="M9 19c0 3 7 5 15 5s15-2 15-5M9 28c0 3 7 5 15 5s15-2 15-5"/>
+    {% elif name == 'chart' %}
+      <path d="M7 41h34M11 38V26h7v12m6 0V17h7v21m6 0V8h7v30M12 19l9-7 8 3 10-9"/>
+    {% endif %}
+  </svg>
+{% endmacro %}
+{% set import_notice = none %}
+{% set import_notice_kind = 'success' %}
+{% if run and request.args.get('imported') %}
+  {% set accepted_count = run.stages|selectattr('stage', 'equalto', 'Store')|map(attribute='records_out')|first|default(0) %}
+  {% set rejected_count = run.rejected|length %}
+  {% if rejected_count %}
+    {% set import_notice = "Import completed: " ~ accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " accepted, " ~ rejected_count ~ " rejected." %}
+    {% set import_notice_kind = 'warning' %}
+  {% elif accepted_count %}
+    {% set import_notice = accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " imported successfully." %}
+  {% else %}
+    {% set import_notice = "Import completed. No visits were added." %}
+    {% set import_notice_kind = 'warning' %}
+  {% endif %}
+{% endif %}
+<div class="hero" {% if import_notice %}data-app-notification="{{ import_notice }}" data-app-notification-kind="{{ import_notice_kind }}" data-app-notification-param="imported"{% endif %}>
+  <div>
+    <p class="eyebrow">DATA OPERATIONS</p>
+    <h1>Monitoring CSV pipeline</h1>
+    <p>Import field observations and follow how Canopy validates, stores, and reports them.</p>
+  </div>
+</div>
+<section class="panel">
+  <h2>Connected data pipeline</h2>
+  <p>Diagram ng aktuwal na CSV import: configuration at validation ang umiiral na system rules at run tracking; ang data-preparation side ay nagpapatakbo ng parehong database-connected stages.</p>
+  <div class="pipeline-architecture" aria-label="Canopy data preparation pipeline diagram">
+    <section class="pipeline-zone" aria-labelledby="pipeline-config-title">
+      <h3 id="pipeline-config-title">Pipeline Configuration</h3>
+      <article class="pipeline-node">
+        {{ pipeline_icon('file') }}
+        <div><h4>Data Collection and Annotation</h4><p>Monitoring CSV: batch, visit date, alive/dead counts, and optional notes.</p><a href="#pipeline-import">Choose CSV file</a> · <a href="{{ url_for('sample_visits') }}">Sample</a></div>
+      </article>
+      <div class="pipeline-internal-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-node">
+        {{ pipeline_icon('workflow') }}
+        <div><h4>Components and Workflow</h4><p>Connected stages already used by the importer:</p><ol class="pipeline-stage-list"><li>Acquire</li><li>Validate</li><li>Clean</li><li>Process</li><li>Store</li><li>Serve</li></ol><small>Extract (Acquire) → Transform (Validate, Clean, Process) → Load (Store) → Analyze (Serve)</small></div>
+      </article>
+      <div class="pipeline-internal-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-node">
+        {{ pipeline_icon('constraints') }}
+        <div><h4>Constraints Definition</h4><p>Required CSV headers, valid visit counts and dates, assigned-batch access, duplicate checks, and import limits.</p></div>
+      </article>
+    </section>
+    <div class="pipeline-group-arrow" aria-hidden="true"><span>→</span><small>control flow</small></div>
+    <section class="pipeline-zone pipeline-validation" aria-labelledby="pipeline-validation-title">
+      <h3 id="pipeline-validation-title">Pipeline Validation</h3>
+      <article class="pipeline-node">
+        {{ pipeline_icon('execute') }}
+        <div><h4>Pipeline Execution and Assessment</h4>
+          {% if run %}
+            <p>Run #{{ run.id }} · {{ run.started }} UTC</p>
+            {{ stage_status(run, ['Acquire', 'Validate', 'Clean', 'Process', 'Store', 'Serve']) }}
+          {% else %}<p>Upload a CSV to execute and assess the real pipeline.</p>{% endif %}
+        </div>
+      </article>
+      <div class="pipeline-internal-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-node">
+        {{ pipeline_icon('metadata') }}
+        <div><h4>Provenance Metadata</h4>
+          {% if run %}<p>Run history, stage counts, timings, and {{ run.rejected|length }} rejected row(s) with source line and reason.</p>
+          {% else %}<p>Each import stores its run time, stage results, summary, and any row-level rejection reasons.</p>{% endif %}
+        </div>
+      </article>
+      <div class="pipeline-internal-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-node pipeline-revision">
+        {{ pipeline_icon('revision') }}
+        <div><h4>Pipeline Revision</h4><p>Use rejected row details below, correct the CSV, and run it again. Existing duplicate protections remain active.</p><a href="#pipeline-import">Reassess and re-upload</a></div>
+      </article>
+    </section>
+    <div class="pipeline-group-arrow" aria-hidden="true"><span>→</span><small>data flow</small></div>
+    <section class="pipeline-zone pipeline-preparation" aria-labelledby="pipeline-preparation-title">
+      <h3 id="pipeline-preparation-title">Data Preparation</h3>
+      <article class="pipeline-data-node">
+        {{ pipeline_icon('file') }}
+        <div><h4>Input</h4><p><strong>Source metadata</strong><br>CSV headers and upload rules</p><p><strong>Source dataset</strong><br>{% if run %}{{ run.stages[0].records_out }} row(s) extracted{% else %}Uploaded monitoring rows{% endif %}</p></div>
+      </article>
+      <div class="pipeline-data-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-data-node pipeline-runtime">
+        {{ pipeline_icon('workflow') }}
+        <div><h4>Runtime Execution</h4><p>Acquire → Validate → Clean → Process → Store → Serve</p><small>Rows are checked, normalized, persisted, and summarized by Canopy.</small></div>
+      </article>
+      <div class="pipeline-data-arrow" aria-hidden="true">↓</div>
+      <article class="pipeline-data-node pipeline-output">
+        <div class="pipeline-output-icons">{{ pipeline_icon('database') }}{{ pipeline_icon('chart') }}</div>
+        <div><h4>Result</h4>
+          {% if run %}
+            {% set stored_count = run.stages|selectattr('stage', 'equalto', 'Store')|map(attribute='records_out')|first|default(0) %}
+            <p><strong>Result metadata</strong><br>{{ stored_count }} {{ 'visit' if stored_count == 1 else 'visits' }} accepted · {{ run.rejected|length }} rejected</p>
+            <p><strong>Refined dataset / Data warehouse</strong><br>Stored Canopy inspections and survival report.</p>
+            {% if run.summary.get('rate') is not none %}<span class="pipeline-result">Latest survival rate: {{ "%.1f"|format(run.summary.get('rate')) }}%</span>{% endif %}
+          {% else %}<p>Accepted visits are saved to the monitoring database and used in survival reports.</p>{% endif %}
+        </div>
+      </article>
+    </section>
+  </div>
+  <div class="pipeline-feedback"><span aria-hidden="true">↶</span><p><strong>Reassessment loop:</strong> correct rejected CSV rows and re-upload through the same validated flow.</p><a href="#pipeline-import">Upload corrected CSV</a></div>
+  <div class="pipeline-legend" aria-label="Diagram legend"><span><i class="pipeline-line-control"></i>Control flow</span><span><i class="pipeline-line-data"></i>Data flow</span></div>
+</section>
+<section class="panel">
+  <h2 id="pipeline-import">Import visits</h2>
+  <p>Use the batch ID from <a href="{{ url_for('records', resource='batches') }}">Planting batches</a>, a visit date in YYYY-MM-DD format, and whole-number counts for alive and dead seedlings.</p>
+  <p>Required columns: <code>batch_id,visited_on,alive,dead</code>. Optional: <code>notes</code>. Maximum 5,000 rows and 2 MB per request.</p>
+  <p><a href="{{ url_for('sample_visits') }}">Download sample CSV</a> <small>Update the sample batch IDs and dates for your records before uploading.</small></p>
+  <form method="post" enctype="multipart/form-data" id="import-form"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Visit CSV<input name="file" type="file" accept=".csv,text/csv" required></label><button>Run import</button></form>
+</section>
+<section class="panel">
+  <h2>Latest run</h2>
+  {% if run %}
+    <p>Run #{{ run.id }} · {{ run.started }} UTC · {{ run.rejected|length }} rejection(s)</p>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Pipeline stage results">
+      <table>
+        <thead><tr>{% for label in ['Stage','Status','Records in','Records out','Errors','Duration (ms)'] %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for stage in run.stages %}
+            <tr><td>{{ stage.stage }}</td><td><span class="pill {{ 'amber' if stage.errors else '' }}">{{ stage.status }}</span></td><td>{{ stage.records_in }}</td><td>{{ stage.records_out }}</td><td>{{ stage.errors }}</td><td>{{ stage.milliseconds }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% set accepted = run.stages|selectattr('stage','equalto','Store')|map(attribute='records_out')|first|default(0) %}
+    {% set rejected = run.rejected|length %}
+    <p class="import-result" role="status"><strong>{{ accepted }} {{ 'visit' if accepted == 1 else 'visits' }} accepted</strong> · {{ rejected }} {{ 'rejected entry' if rejected == 1 else 'rejected entries' }}</p>
+    {% if run.rejected %}
+      <h3>Rejected rows</h3>
+      <p>Use the line numbers to correct the CSV, then upload the corrected rows. Keep the header row. Leave out rows already imported successfully.</p>
+      <ul class="record-list">{% for item in run.rejected %}<li>Line {{ item.line }} — {{ item.reason }}</li>{% endfor %}</ul>
+    {% endif %}
+  {% else %}
+    <p>No imports yet. Download the sample or upload your first CSV to see the results.</p>
+  {% endif %}
+</section>
 {% endblock %}

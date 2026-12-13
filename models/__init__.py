@@ -54,6 +54,8 @@ class ProgramSettings(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     interval_days = db.Column(db.Integer, db.CheckConstraint("interval_days BETWEEN 1 AND 3650"), nullable=False)
     threshold = db.Column(db.Numeric(5, 2), db.CheckConstraint("threshold BETWEEN 0 AND 100"), nullable=False)
+    warning_threshold = db.Column(db.Numeric(5, 2), db.CheckConstraint(
+        "warning_threshold BETWEEN 0 AND 100"), nullable=False, default=50)
 
 
 class BatchSchedule(db.Model):

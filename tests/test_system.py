@@ -271,6 +271,10 @@ class SystemTests(unittest.TestCase):
         self.assertIn(b"&lt;b&gt;Assigned&lt;/b&gt;", page.data)
         self.assertNotIn(b"<b>Assigned</b>", page.data)
         self.assertIn("default-src 'self'", page.headers["Content-Security-Policy"])
+        self.assertIn("worker-src 'self' blob:", page.headers["Content-Security-Policy"])
+        self.assertIn("https://tile.openstreetmap.org", page.headers["Content-Security-Policy"])
+        self.assertIn("https://server.arcgisonline.com", page.headers["Content-Security-Policy"])
+        self.assertNotIn("style-src-attr", page.headers["Content-Security-Policy"])
         self.assertIn("no-store", page.headers["Cache-Control"])
         download = self.client.get("/api/survival-reports/export.csv?site_id=2")
         self.assertEqual(next(csv.DictReader(io.StringIO(download.text)))["site"], "'＝1+2")
@@ -476,6 +480,14 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(first.status_code, 201)
         self.assertEqual([stage["records_out"] for stage in first.json["stages"]], [4, 2, 1, 1, 1, 1])
         self.assertEqual(sorted(item["line"] for item in first.json["rejected"]), [3, 4, 5])
+        pipeline_page = self.client.get("/pipeline?imported=1")
+        for label in (b"Connected data pipeline", b"Pipeline Configuration", b"Pipeline Validation",
+                      b"Data Preparation", b"Extract", b"Transform", b"Load", b"Data warehouse",
+                      b"Analyze", b"1 passed / 0 rejected", b"4 row(s) extracted",
+                      b"1 visit accepted", b"Latest survival rate:"):
+            self.assertIn(label, pipeline_page.data)
+        self.assertEqual(pipeline_page.data.count(b'class="pipeline-node-icon"'), 10)
+        self.assertIn(b'data-app-notification="Import completed: 1 visit accepted, 3 rejected."', pipeline_page.data)
         self.assertEqual(self.client.get("/api/visits").json[0]["notes"], "two words")
         second = upload()
         self.assertEqual(second.json["stages"][4]["records_out"], 0)

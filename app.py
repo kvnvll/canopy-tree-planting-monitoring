@@ -21,7 +21,7 @@ from models import (AccountRecovery, Batch, BatchSchedule, FieldPhoto, Inspectio
                     ProgramSettings, Site, User, Visit, db)
 from pipeline.run import import_visits
 from services import gbif, monitoring, photos, reports
-from services.rules import (MAX_INTEGER, RuleError, batch_values, find, integer, lock_batches, site_values,
+from services.rules import (MAX_INTEGER, RuleError, batch_values, day, find, integer, lock_batches, site_values,
                             text, today, valid_password, visible, visit_values)
 
 ROOT = Path(__file__).resolve().parent
@@ -182,6 +182,16 @@ def initialize_schema(engine):
             if connection.dialect.name == "postgresql":
                 connection.exec_driver_sql("SELECT pg_advisory_xact_lock(27262026)")
             db.metadata.create_all(connection)
+            columns = {column["name"] for column in connection.dialect.get_columns(connection, "program_settings")}
+            if "warning_threshold" not in columns:
+                if connection.dialect.name == "postgresql":
+                    connection.exec_driver_sql(
+                        "ALTER TABLE program_settings ADD COLUMN warning_threshold NUMERIC(5, 2) "
+                        "NOT NULL DEFAULT 50")
+                else:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE program_settings ADD COLUMN warning_threshold NUMERIC(5, 2) "
+                        "NOT NULL DEFAULT 50")
     finally:
         if schema_engine is not engine:
             schema_engine.dispose()
@@ -199,6 +209,7 @@ def create_app(config=None):
     app.config.update(SECRET_KEY=secret or secrets.token_hex(32), SQLALCHEMY_DATABASE_URI=database,
                       SESSION_COOKIE_SECURE=secure, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_HTTPONLY=True, MAX_CONTENT_LENGTH=2 * 1024**2,
+                      GOOGLE_MAPS_API_KEY=os.getenv("GOOGLE_MAPS_API_KEY", ""),
                       SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True})
     app.config.update(config or {})
     db.init_app(app)
@@ -210,6 +221,7 @@ def create_app(config=None):
 
     @app.before_request
     def protect():
+        g.csp_nonce = secrets.token_urlsafe(18)
         g.user = None
         if request.endpoint in {"health", "static"}:
             return
@@ -236,9 +248,16 @@ def create_app(config=None):
     @app.after_request
     def response_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        style_attribute_policy = ("style-src-attr 'unsafe-inline'; "
+                                  if request.endpoint in {"mapping_page", "records"} else "")
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+            f"default-src 'self'; script-src 'nonce-{g.csp_nonce}' 'strict-dynamic' 'unsafe-eval' https: blob:; "
+            "connect-src 'self' data: blob: https://unpkg.com https://www.geoboundaries.org https://nominatim.openstreetmap.org https://photon.komoot.io https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com https://*.google.com; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://server.arcgisonline.com https://unpkg.com https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; "
+            "font-src 'self' data: https://unpkg.com https://fonts.gstatic.com; "
+            f"style-src 'self' 'nonce-{g.csp_nonce}' 'unsafe-inline' https://unpkg.com https://maps.googleapis.com https://fonts.googleapis.com; "
+            f"{style_attribute_policy}frame-src https://*.google.com; worker-src 'self' blob:; "
             "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
         if request.endpoint not in {"health", "static"}:
@@ -424,6 +443,23 @@ def create_app(config=None):
                                selected_site=next((site.name for site in sites
                                                    if str(site.id) == filters.get("site_id")), None))
 
+    @app.get("/mapping")
+    def mapping_page():
+        return render_template("mapping.html", title="Pangasinan planting map", today=today(),
+                               municipalities=sorted(reports.PANGASINAN_LOCALITIES),
+                               locality_aliases=reports.PANGASINAN_LOCALITY_ALIASES)
+
+    @app.get("/api/planting-sites/map")
+    def planting_sites_map():
+        as_of = day(request.args.get("as_of") or today().isoformat(), "Report date")
+        sites = reports.map_sites(g.user, as_of)
+        summary = {key: sum(site["status"] == key for site in sites)
+                   for key in ("healthy", "moderate", "danger", "no_data")}
+        summary.update(sites=len(sites), located=sum(site["latitude"] is not None for site in sites))
+        _, healthy_threshold, warning_threshold = monitoring.settings()
+        return jsonify(as_of=as_of.isoformat(), sites=sites, summary=summary,
+                       thresholds={"healthy": float(healthy_threshold), "warning": float(warning_threshold)})
+
     @app.get("/help")
     def help_page():
         return render_template("help.html")
@@ -440,7 +476,8 @@ def create_app(config=None):
             "visits": ("Batch", "Date", "Alive", "Dead", "Unaccounted", "Notes"),
             "users": ("Username", "Role", "Site assignments"),
         }
-        return render_template("records.html", resource=resource, today=today(), fields=columns[resource])
+        return render_template("records.html", resource=resource, today=today(), fields=columns[resource],
+                               google_maps_api_key=app.config["GOOGLE_MAPS_API_KEY"])
 
     @app.route("/monitoring/settings", methods=["GET", "POST"])
     def monitoring_settings():
@@ -448,21 +485,26 @@ def create_app(config=None):
         if request.method == "POST":
             interval_days = request.form.get("interval_days", "")
             threshold = request.form.get("threshold", "")
+            warning_threshold = request.form.get("warning_threshold", "").strip() or "50"
             try:
                 interval_days = monitoring.interval(interval_days)
                 threshold = monitoring.threshold(threshold)
+                warning_threshold = monitoring.warning_threshold(warning_threshold)
+                if warning_threshold >= threshold:
+                    raise RuleError("Warning threshold must be lower than the healthy survival threshold.")
             except RuleError as exc:
                 return render_template("monitoring_settings.html", interval_days=interval_days, threshold=threshold,
-                                       error=str(exc)), exc.status
+                                       warning_threshold=warning_threshold, error=str(exc)), exc.status
             saved = db.session.get(ProgramSettings, 1)
             if saved is None:
                 saved = ProgramSettings(id=1)
                 db.session.add(saved)
-            saved.interval_days, saved.threshold = interval_days, threshold
+            saved.interval_days, saved.threshold, saved.warning_threshold = interval_days, threshold, warning_threshold
             save()
             return redirect(url_for("monitoring_settings", saved=1))
-        interval_days, threshold = monitoring.settings()
-        return render_template("monitoring_settings.html", interval_days=interval_days, threshold=threshold)
+        interval_days, threshold, warning_threshold = monitoring.settings()
+        return render_template("monitoring_settings.html", interval_days=interval_days, threshold=threshold,
+                               warning_threshold=warning_threshold)
 
     @app.get("/follow-up")
     def follow_up():
@@ -485,7 +527,7 @@ def create_app(config=None):
         history = sorted(batch.visits, key=lambda visit: visit.visited_on, reverse=True)
         visit_photos = {photo.visit_id: photo for photo in db.session.scalars(
             db.select(FieldPhoto).where(FieldPhoto.visit_id.in_([visit.id for visit in history])))}
-        interval_days, limit = monitoring.settings()
+        interval_days, limit, _ = monitoring.settings()
         return render_template("detail.html", batch=batch, history=history,
                                schedule=monitoring.schedule(batch, interval_days, today()),
                                flagged=monitoring.low_survival(history[0] if history else None, batch.planted, limit),
@@ -563,7 +605,7 @@ def create_app(config=None):
             if source is None or not source.filename:
                 raise RuleError("Choose a CSV file.")
             import_visits(source.stream, g.user)
-            return redirect(url_for("pipeline_page"))
+            return redirect(url_for("pipeline_page", imported=1))
         run = db.session.scalar(pipeline_query().limit(1))
         return render_template("pipeline.html", run=run)
 

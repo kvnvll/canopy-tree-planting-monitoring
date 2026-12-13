@@ -121,10 +121,13 @@ def site_values(data):
             raise RuleError("Select an existing field monitor.")
     else:
         monitor_id = None
+    latitude = coordinate(data.get("latitude"), 90, "Latitude")
+    longitude = coordinate(data.get("longitude"), 180, "Longitude")
+    if (latitude is None) != (longitude is None):
+        raise RuleError("Enter both latitude and longitude, or leave both blank.")
     return dict(name=text(data, "name"), municipality=text(data, "municipality"),
                 barangay=text(data, "barangay"), monitor_id=monitor_id,
-                latitude=coordinate(data.get("latitude"), 90, "Latitude"),
-                longitude=coordinate(data.get("longitude"), 180, "Longitude"))
+                latitude=latitude, longitude=longitude)
 
 
 def batch_values(data, actor, batch=None):

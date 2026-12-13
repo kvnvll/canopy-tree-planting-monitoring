@@ -120,6 +120,8 @@ Collection responses return arrays. Examples omit fields for readability. [REST 
 
 GBIF Species API. The Python backend uses keyless `GET /v1/species/search` with q, rank and limit, a five-second timeout and a bounded 15-minute-window cache. Results fill the scientific name and GBIF identifier. Errors and rate limits leave manual entry available. GBIF marks the Species API legacy and directs new integrations to its Taxon API. [Species reference](https://techdocs.gbif.org/en/openapi/v1/species) · [GBIF API overview](https://techdocs.gbif.org/en/openapi/) · [GBIF terms](https://www.gbif.org/terms)
 
+The authenticated **Pangasinan map** shows registered planting sites using saved GPS coordinates and the latest eligible report per batch. It uses Leaflet with OpenStreetMap tiles and an Esri World Street Map fallback, province and municipality boundaries, coordinate validation, and marker clustering. No map API key is required. See [map data and attribution](docs/map-data.md).
+
 ## 10. Windows installation and run commands
 
 ```powershell
@@ -147,6 +149,9 @@ If `py` is unavailable, run `-m venv .venv` with a full Python 3.11+ installatio
 | DEMO_ADMIN_PASSWORD | Password to hash when creating demo admins, minimum 12 characters |
 | DEMO_MONITOR_PASSWORD | Password to hash when creating demo monitors, minimum 12 characters |
 | PORT | Local 5000 default, assigned by Render when hosted |
+| GOOGLE_MAPS_API_KEY | Optional key for Google Places search in the site location picker. |
+
+The Google Places key only enables place search in the site location picker; site GPS can also be entered directly or selected on its fallback map.
 
 The app reads environment variables first, then `.env.local`, then `.env`. A local server with Neon configured will read and write that Neon branch.
 
