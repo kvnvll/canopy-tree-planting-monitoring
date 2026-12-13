@@ -918,6 +918,17 @@ if (menu) {
         }
     });
 }
+const passwordToggle = byId("toggle-login-password");
+if (passwordToggle) {
+    const password = byId(passwordToggle.getAttribute("aria-controls"));
+    passwordToggle.onclick = () => {
+        const visible = password.type === "password";
+        password.type = visible ? "text" : "password";
+        passwordToggle.textContent = visible ? "Hide" : "Show";
+        passwordToggle.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+        passwordToggle.setAttribute("aria-pressed", String(visible));
+    };
+}
 if (byId("records")) recordsPage(byId("records"));
 if (byId("print")) byId("print").onclick = () => window.print();
 const notificationDismiss = byId("app-notification-dismiss");

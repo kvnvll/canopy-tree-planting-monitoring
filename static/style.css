@@ -250,6 +250,10 @@ figcaption { margin: .45rem 0; font-size: .82rem; }
 .signin-form .brand-mark { margin-bottom: 1rem; }
 .signin-form form { margin-top: 1.25rem; }
 .signin-form button { width: 100%; margin-top: .2rem; }
+.signin-form .password-input { position: relative; display: block; }
+.signin-form .password-input input { padding-right: 5.5rem; }
+.signin-form .password-input button { position: absolute; top: 50%; right: .4rem; width: auto; min-height: 32px; margin: 0; padding: .3rem .5rem; transform: translateY(-50%); background: transparent; color: var(--forest); border: 0; font-size: .82rem; }
+.signin-form .password-input button:hover { background: var(--soft); color: var(--deep); }
 .recovery-code { overflow-wrap: anywhere; user-select: all; }@media(max-width:1150px) { :root { --sidebar: 198px; } .shell { width: calc(100% - 2rem); } }
 @media(max-width:980px) { .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width:860px) {

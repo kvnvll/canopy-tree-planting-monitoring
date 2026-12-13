@@ -289,11 +289,21 @@ class SystemTests(unittest.TestCase):
             self.assertIn(f'value="{username}"'.encode(), result.data)
             self.assertNotIn(b"invalid-test-value", result.data)
 
+    def test_login_password_visibility_control(self):
+        page = self.client.get("/login")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="login-password" required type="password"', page.data)
+        self.assertIn(b'id="toggle-login-password" aria-controls="login-password" aria-label="Show password" aria-pressed="false">Show</button>',
+                      page.data)
+        self.assertIn(b"canopy-password-toggle-20261213-2", page.data)
+
     def test_role_starting_actions_and_sample_csv(self):
         self.login()
         dashboard = self.client.get("/").data
         self.assertIn(b"Add planting site", dashboard)
         self.assertIn(b"View survival report", dashboard)
+        self.assertIn(b">Mapping</a>", dashboard)
+        self.assertNotIn(b"Pangasinan map", dashboard)
         sample = self.client.get("/pipeline/sample.csv")
         self.assertEqual(sample.status_code, 200)
         self.assertTrue(sample.data.startswith(b"batch_id,visited_on,alive,dead"))

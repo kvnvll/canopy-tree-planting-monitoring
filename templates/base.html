@@ -5,9 +5,9 @@
 <meta name="csrf-token" content="{{ session.csrf }}">
 <title>{% block title %}Tree Planting Program{% endblock %} · Canopy</title>
 <link rel="icon" href="{{ url_for('static', filename='images/mark.png') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='canopy-pipeline-icons-20261213-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='canopy-password-toggle-20261213-2') }}">
 <script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='mapping.js', v='leaflet-osm-esri-20261213-2') }}"></script>
-<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='app.js', v='canopy-notifications-20261213-1') }}"></script>
+<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='app.js', v='canopy-password-toggle-20261213-2') }}"></script>
 </head>
 <body class="{{ 'app-body' if g.user else 'public-body' }}">
 <a class="skip" href="#content">Skip to content</a>
@@ -22,7 +22,7 @@
   {{ brand() }}
   <nav aria-label="Main navigation">
     <p class="nav-label">Workspace</p>
-    {% for path, name, icon in [('/', 'Dashboard', '&#9638;'),('/reports','Survival reports','&#9641;'),('/mapping','Pangasinan map','&#8982;'),('/records/sites','Planting sites','&#8982;'),('/records/batches','Planting batches','&#9827;'),('/records/visits','Inspections','&#10003;'),('/follow-up','Follow-up','&#9719;'),('/pipeline','Import pipeline','&#8629;')] %}
+    {% for path, name, icon in [('/', 'Dashboard', '&#9638;'),('/reports','Survival reports','&#9641;'),('/mapping','Mapping','&#8982;'),('/records/sites','Planting sites','&#8982;'),('/records/batches','Planting batches','&#9827;'),('/records/visits','Inspections','&#10003;'),('/follow-up','Follow-up','&#9719;'),('/pipeline','Import pipeline','&#8629;')] %}
     <a href="{{ path }}" {% if request.path == path or (path == '/records/sites' and request.path.startswith('/sites/')) or (path == '/records/batches' and request.path.startswith('/batches/')) %}aria-current="page"{% endif %}><span aria-hidden="true">{{ icon|safe }}</span>{{ name }}</a>
     {% endfor %}
     <p class="nav-label">Project</p>
