@@ -2,27 +2,27 @@
 
 ```mermaid
 flowchart LR
-    A["Acquire CSV"] --> B["Validate"]
-    B --> C["Clean"]
-    C --> D["Process"]
-    D --> E["Store"]
-    E --> F["Serve / Visualize"]
-    B --> R["Rejected rows and reasons"]
+    A["Acquire: monitoring CSV"] --> B["Validate"]
+    B --> C["Clean: normalize notes, drop duplicates"]
+    C --> D["Process: Visit records, survival rate"]
+    D --> E["Store: configured database"]
+    E --> F["Serve: REST API and summary"]
+    F --> G["Dashboard, survival report, pipeline run"]
+    B --> R["Rejected rows with line and reason"]
     C --> R
     E --> R
-    G["GBIF species search"] --> H["Batch form enrichment"]
-    H --> E
 ```
 
 | Stage | Input | Output |
 | --- | --- | --- |
-| Acquire | UTF-8 CSV file | Header-checked rows with line numbers |
-| Validate | Rows and authenticated actor | Authorized batch references and date/count validation using the same rules as the API |
-| Clean | Valid visits | Deduplicated keys and normalized notes |
-| Process | Clean visits | Domain Visit instances and survival calculations |
-| Store | Processed visits | Inserted records and conflict rejections |
-| Serve / Visualize | Stored results | Scoped survival summary, dashboard, JSON and CSV |
+| Acquire | Uploaded UTF-8 CSV | Header-checked rows with source line numbers |
+| Validate | Rows and authenticated actor | Authorized batch references and visit date/count validation using the same rules as the API |
+| Clean | Valid visits | Normalized notes; duplicate batch/date rows rejected |
+| Process | Clean visits | Visit records and survival calculations |
+| Store | Processed visits | Accepted visits and run metadata saved to the configured database; conflicting rows rejected |
+| Serve / API | Stored visits and run results | Scoped JSON endpoints for visits, pipeline runs, and survival reports |
+| Dashboard / reports | Stored monitoring data | Dashboard, survival report, and pipeline run history |
 
-Each stage records its status, counts, errors and elapsed milliseconds. View the latest in-scope run on /pipeline. Admins can read all runs. Field monitors can read their own runs. GBIF suggestions are an optional source for scientific names and identifiers in batch records. The monitoring CSV itself requires no external call.
+Rows are rejected when their batch is not accessible, dates are invalid or precede planting, alive/dead counts exceed the batch size, duplicates exist in the file, or a conflicting visit was already stored. Rejections are excluded from accepted visits and retain their CSV line and reason. Each stage records its status, counts, errors, and elapsed milliseconds.
 
-Use `data/raw/monitoring.csv` for the successful import and `data/raw/monitoring-rejections.csv` for 20 intentionally invalid observations.
+The local database defaults to `instance/trees.sqlite`; hosted deployments use the configured PostgreSQL `DATABASE_URL`. The dashboard and JSON API read the same stored data through their respective routes. Admins can read all pipeline runs, while field monitors can read only their own. The sample import is `data/raw/monitoring.csv`; `data/raw/monitoring-rejections.csv` contains intentionally invalid observations.

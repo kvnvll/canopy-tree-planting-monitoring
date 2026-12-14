@@ -491,12 +491,18 @@ class SystemTests(unittest.TestCase):
         self.assertEqual([stage["records_out"] for stage in first.json["stages"]], [4, 2, 1, 1, 1, 1])
         self.assertEqual(sorted(item["line"] for item in first.json["rejected"]), [3, 4, 5])
         pipeline_page = self.client.get("/pipeline?imported=1")
-        for label in (b"Connected data pipeline", b"Pipeline Configuration", b"Pipeline Validation",
-                      b"Data Preparation", b"Extract", b"Transform", b"Load", b"Data warehouse",
-                      b"Analyze", b"1 passed / 0 rejected", b"4 row(s) extracted",
-                      b"1 visit accepted", b"Latest survival rate:"):
+        for label in (b"Monitoring data pipeline", b"Acquire", b"Validate", b"Clean", b"Process",
+                      b"Store", b"REST API", b"Dashboard", b"Survival report", b"Pipeline page",
+                      b"/api/visits", b"/api/survival-reports", b"Rejected rows",
+                      b"with source line and reason", b"valid", b"invalid batch, date, or counts",
+                      b"duplicate batch/date", b"storage conflict", b"1 visit accepted",
+                      b"Latest survival rate:"):
             self.assertIn(label, pipeline_page.data)
-        self.assertEqual(pipeline_page.data.count(b'class="pipeline-node-icon"'), 10)
+        diagram = pipeline_page.data.split(b'<svg class="pipeline-svg"', 1)[1].split(b"</svg>", 1)[0]
+        self.assertLess(diagram.index(b">Acquire</text>"), diagram.index(b">Validate</text>"))
+        self.assertLess(diagram.index(b">Store</text>"), diagram.index(b">REST API</text>"))
+        self.assertLess(diagram.index(b">REST API</text>"), diagram.index(b">Dashboard</text>"))
+        self.assertEqual(diagram.count(b'class="pipeline-rejection-link"'), 3)
         self.assertIn(b'data-app-notification="Import completed: 1 visit accepted, 3 rejected."', pipeline_page.data)
         self.assertEqual(self.client.get("/api/visits").json[0]["notes"], "two words")
         second = upload()
