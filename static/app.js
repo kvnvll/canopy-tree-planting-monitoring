@@ -39,51 +39,6 @@ async function api(path, method = "GET", payload) {
     return data;
 }
 
-let googleMapsPromise;
-function loadGoogleMaps(apiKey) {
-    if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
-    if (!apiKey) return Promise.reject(new Error("Google Maps is not configured. Add GOOGLE_MAPS_API_KEY to your environment."));
-    if (!googleMapsPromise) {
-        googleMapsPromise = new Promise((resolve, reject) => {
-            const callbackName = "__canopyGoogleMapsReady";
-            window[callbackName] = () => {
-                delete window[callbackName];
-                resolve(window.google.maps);
-            };
-            const script = document.createElement("script");
-            script.nonce = document.querySelector("script[nonce]")?.nonce || "";
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&callback=${callbackName}&v=weekly`;
-            script.async = true;
-            script.onerror = () => {
-                delete window[callbackName];
-                googleMapsPromise = null;
-                reject(new Error("Google Maps could not load. Check the API key, key restrictions, and network connection."));
-            };
-            document.head.append(script);
-        });
-    }
-    return googleMapsPromise;
-}
-
-let markerClustererPromise;
-function loadMarkerClusterer() {
-    if (window.markerClusterer?.MarkerClusterer) return Promise.resolve(window.markerClusterer.MarkerClusterer);
-    if (!markerClustererPromise) {
-        markerClustererPromise = new Promise((resolve, reject) => {
-            const script = document.createElement("script");
-            script.nonce = document.querySelector("script[nonce]")?.nonce || "";
-            script.src = "https://unpkg.com/@googlemaps/markerclusterer@2.5.3/dist/index.min.js";
-            script.async = true;
-            script.onload = () => window.markerClusterer?.MarkerClusterer
-                ? resolve(window.markerClusterer.MarkerClusterer)
-                : reject(new Error("The Google Maps marker clustering library could not be initialized."));
-            script.onerror = () => reject(new Error("The Google Maps marker clustering library could not be loaded."));
-            document.head.append(script);
-        });
-    }
-    return markerClustererPromise;
-}
-
 let leafletPromise;
 function loadLeaflet() {
     if (window.L) return Promise.resolve(window.L);
@@ -96,6 +51,7 @@ function loadLeaflet() {
             const script = document.createElement("script");
             script.nonce = document.querySelector("script[nonce]")?.nonce || "";
             script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+            script.async = true;
             script.onload = () => resolve(window.L);
             script.onerror = () => reject(new Error("The map library could not be loaded. Check your connection and try again."));
             document.head.append(script);
@@ -272,9 +228,7 @@ async function recordsPage(root) {
         barangayField.disabled = true;
         municipalityField.addEventListener("change", () => {
             renderBarangayOptions(municipalityField.value);
-            if (municipalityField.value) scheduleBarangayLookup();
         });
-        barangayField.addEventListener("change", scheduleBarangayLookup);
     }
     function setSiteLocationValues(record) {
         const municipality = record?.municipality ?? "";
@@ -287,12 +241,12 @@ async function recordsPage(root) {
         renderBarangayOptions(municipalityField.value, record?.barangay ?? "");
     }
 
-    let pickerMap, pickerMarker, pickerAdvancedMarker, pickerGoogle;
-    let pickerBarangayTimer, pickerLookupVersion = 0, lastNominatimRequest = 0;
+    let locationSearchVersion = 0, lastNominatimRequest = 0, coordinateFieldsBound = false;
     let nominatimQueue = Promise.resolve();
-    function cancelBarangayLookup() {
-        window.clearTimeout(pickerBarangayTimer);
-        pickerLookupVersion++;
+    function cancelLocationSearch() {
+        locationSearchVersion++;
+        const searchButton = byId("site-location-search-button");
+        if (searchButton) searchButton.disabled = false;
     }
     function searchNominatim(query) {
         const request = nominatimQueue.then(async () => {
@@ -312,63 +266,27 @@ async function recordsPage(root) {
         byId("site-search-coordinate-preview").hidden = true;
     }
     function showLocationSuggestion(lat, lon) {
-        if (pickerGoogle && pickerMap) {
-            pickerMap.setCenter({lat, lng:lon});
-            pickerMap.setZoom(15);
-        } else if (pickerMap) {
-            pickerMap.setView([lat, lon], 15);
-        }
+        form.elements.latitude.value = lat.toFixed(6);
+        form.elements.longitude.value = lon.toFixed(6);
         byId("site-search-latitude").textContent = lat.toFixed(6);
         byId("site-search-longitude").textContent = lon.toFixed(6);
         byId("site-search-coordinate-preview").hidden = false;
         const status = byId("site-picker-status");
-        status.textContent = pickerMap
-            ? "Approximate location found. Click the exact planting point to set coordinates; this search did not change the coordinate fields."
-            : "Approximate location found. Coordinates are shown below; the map is unavailable, so verify the exact point before saving.";
+        status.textContent = "Approximate location found and coordinates filled in. Verify them before saving.";
         status.classList.remove("error");
     }
-    function scheduleBarangayLookup() {
-        window.clearTimeout(pickerBarangayTimer);
-        const version = ++pickerLookupVersion;
-        clearLocationSuggestion();
-        const barangay = form.elements.barangay.value.trim();
-        const municipality = form.elements.municipality.value.trim();
-        if (!barangay || !municipality) return;
-        const query = `${barangay}, ${municipality}, Pangasinan, Philippines`;
-        pickerBarangayTimer = window.setTimeout(async () => {
-            const status = byId("site-picker-status");
-            status.textContent = "Finding the approximate barangay area...";
-            status.classList.remove("error");
-            try {
-                const results = await searchNominatim(query);
-                if (version !== pickerLookupVersion) return;
-                const place = pangasinanPlace(results);
-                if (!place) throw new Error("No matching Pangasinan barangay was found. Check the spelling or choose the location on the map.");
-                showLocationSuggestion(Number(place.lat), Number(place.lon));
-            } catch (problem) {
-                if (version !== pickerLookupVersion) return;
-                status.textContent = problem.message;
-                status.classList.add("error");
-            }
-        }, 350);
-    }
-    function bindCoordinatePickerFields() {
-        for (const field of [form.elements.latitude, form.elements.longitude])
-            field.addEventListener("input", () => {
-                clearLocationSuggestion();
-                setPointFromFields(false);
-            });
-    }
-    async function showCoordinatePicker(record) {
-        const host = byId("site-picker-map");
-        if (resource !== "sites" || !host) return;
+    function showCoordinatePicker(record) {
+        if (resource !== "sites") return;
         const pickerStatus = byId("site-picker-status");
         const locationSearch = byId("site-location-search");
         const searchButton = byId("site-location-search-button");
         const searchLocation = async () => {
             const query = locationSearch.value.trim();
+            cancelLocationSearch();
+            const version = locationSearchVersion;
             clearLocationSuggestion();
             if (query.length < 2) {
+                searchButton.disabled = false;
                 pickerStatus.textContent = "Enter a place name to search.";
                 pickerStatus.classList.remove("error");
                 return;
@@ -378,130 +296,63 @@ async function recordsPage(root) {
             pickerStatus.classList.remove("error");
             try {
                 const place = pangasinanPlace(await searchNominatim(query));
-                if (!place) throw new Error("No Pangasinan location was found. Try a nearby barangay or choose the exact point on the map.");
+                if (version !== locationSearchVersion) return;
+                if (!place) throw new Error("No Pangasinan location was found. Try a nearby barangay or municipality.");
                 showLocationSuggestion(Number(place.lat), Number(place.lon));
             } catch (problem) {
+                if (version !== locationSearchVersion) return;
                 pickerStatus.textContent = problem.message;
                 pickerStatus.classList.add("error");
             } finally {
-                searchButton.disabled = false;
+                if (version === locationSearchVersion) searchButton.disabled = false;
             }
         };
         searchButton.onclick = searchLocation;
         locationSearch.onkeydown = event => {
             if (event.key === "Enter") { event.preventDefault(); searchLocation(); }
         };
-        try {
-            if (host.dataset.googleMapsKey) {
-                pickerGoogle = await loadGoogleMaps(host.dataset.googleMapsKey);
-                const [{Map}, markerLib] = await Promise.all([
-                    pickerGoogle.importLibrary("maps"), pickerGoogle.importLibrary("marker")
-                ]);
-                pickerAdvancedMarkerClass = markerLib.AdvancedMarkerElement;
-                if (!pickerMap) {
-                    const bounds = new pickerGoogle.LatLngBounds({lat: 4.2, lng: 116.5}, {lat: 21.5, lng: 127.5});
-                    pickerMap = new Map(host, {center: {lat: 12.8797, lng: 121.774}, zoom: 5,
-                        mapId: "DEMO_MAP_ID", mapTypeId: pickerGoogle.MapTypeId.SATELLITE,
-                        restriction: {latLngBounds: bounds, strictBounds: true}, minZoom: 4,
-                        zoomControl: true, mapTypeControl: true, fullscreenControl: false, streetViewControl: false});
-                    pickerMap.addListener("click", event => setPoint(event.latLng.lat(), event.latLng.lng(), true));
-                    bindCoordinatePickerFields();
-                    byId("site-use-location").onclick = () => {
-                        if (!navigator.geolocation) { pickerStatus.textContent = "GPS is not available in this browser."; return; }
-                        navigator.geolocation.getCurrentPosition(({coords}) => {
-                            const {latitude: lat, longitude: lon} = coords;
-                            if (lat < 4.2 || lat > 21.5 || lon < 116.5 || lon > 127.5) {
-                                pickerStatus.textContent = "Your current location is outside the Philippines.";
-                                return;
-                            }
-                            setPoint(lat, lon, true);
-                            pickerMap.setZoom(16);
-                        }, error => { pickerStatus.textContent = `Could not get GPS location: ${error.message}`; },
-                        {enableHighAccuracy: true, timeout: 10000, maximumAge: 30000});
-                    };
-                }
-                const lat = record?.latitude, lon = record?.longitude;
-                if (Number.isFinite(lat) && Number.isFinite(lon)) { pickerMap.setCenter({lat, lng: lon}); pickerMap.setZoom(14); setPoint(lat, lon, false); }
-                else { pickerMap.fitBounds(new pickerGoogle.LatLngBounds({lat: 4.2, lng: 116.5}, {lat: 21.5, lng: 127.5})); pickerMarker?.setMap?.(null); pickerAdvancedMarker && (pickerAdvancedMarker.map = null); }
-                window.setTimeout(() => pickerGoogle.event.trigger(pickerMap, "resize"), 80);
-                if (!Number.isFinite(lat) || !Number.isFinite(lon)) scheduleBarangayLookup();
-            } else {
-                const L = await loadLeaflet();
-                if (!pickerMap) {
-                    pickerMap = L.map(host, {scrollWheelZoom: false, maxBounds: philippinesBounds,
-                        maxBoundsViscosity: 1.0, minZoom: 5}).fitBounds(philippinesBounds, {padding: [12, 12], maxZoom: 6});
-                    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19,
-                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(pickerMap);
-                    pickerMap.on("click", event => setPoint(event.latlng.lat, event.latlng.lng, true));
-                    bindCoordinatePickerFields();
-                    byId("site-use-location").onclick = () => {
-                        if (!navigator.geolocation) return;
-                        navigator.geolocation.getCurrentPosition(({coords}) => {
-                            if (coords.latitude < 4.2 || coords.latitude > 21.5 || coords.longitude < 116.5 || coords.longitude > 127.5) {
-                                pickerStatus.textContent = "Your current location is outside the Philippines.";
-                                return;
-                            }
-                            setPoint(coords.latitude, coords.longitude, true);
-                        }, error => { pickerStatus.textContent = error.message; });
-                    };
-                }
-                const lat = record?.latitude, lon = record?.longitude;
-                if (Number.isFinite(lat) && Number.isFinite(lon)) { pickerMap.setView([lat, lon], 14); setPoint(lat, lon, false); }
-                else { pickerMap.fitBounds(philippinesBounds, {padding: [12, 12], maxZoom: 6}); pickerMarker?.remove(); pickerMarker = null; }
-                window.setTimeout(() => pickerMap.invalidateSize(), 80);
-                pickerStatus.textContent = Number.isFinite(lat) && Number.isFinite(lon)
-                    ? `Saved site coordinates: ${lat}, ${lon}. Click another point or drag the marker to update.`
-                    : "Enter a barangay and municipality to center approximately, then click the exact planting point to set its coordinates.";
-                if (!Number.isFinite(lat) || !Number.isFinite(lon)) scheduleBarangayLookup();
+        locationSearch.oninput = () => {
+            cancelLocationSearch();
+            clearLocationSuggestion();
+            pickerStatus.textContent = "Search a place to fill in its coordinates.";
+            pickerStatus.classList.remove("error");
+        };
+        byId("site-use-location").onclick = () => {
+            if (!navigator.geolocation) {
+                pickerStatus.textContent = "GPS is not available in this browser.";
+                pickerStatus.classList.add("error");
+                return;
             }
-        } catch (problem) {
-            pickerStatus.textContent = problem.message;
-            pickerStatus.classList.add("error");
-        }
-    }
-    function setPoint(lat, lon, writeFields) {
-        cancelBarangayLookup();
-        if (writeFields) clearLocationSuggestion();
-        const status = byId("site-picker-status");
-        if (writeFields) {
-            form.elements.latitude.value = lat.toFixed(6);
-            form.elements.longitude.value = lon.toFixed(6);
-        }
-        if (pickerGoogle) {
-            if (!pickerAdvancedMarker) {
-                pickerAdvancedMarker = new pickerAdvancedMarkerClass({map: pickerMap, position: {lat, lng: lon},
-                    gmpDraggable: true, title: "Selected planting site location"});
-                pickerAdvancedMarker.addEventListener("gmp-dragend", () => {
-                    const position = pickerAdvancedMarker.position;
-                    setPoint(typeof position.lat === "function" ? position.lat() : position.lat,
-                        typeof position.lng === "function" ? position.lng() : position.lng, true);
+            pickerStatus.textContent = "Getting your location...";
+            pickerStatus.classList.remove("error");
+            navigator.geolocation.getCurrentPosition(({coords}) => {
+                const {latitude: lat, longitude: lon} = coords;
+                if (lat < 15.6 || lat > 16.6 || lon < 119.5 || lon > 121.2) {
+                    pickerStatus.textContent = "Your current location is outside Pangasinan.";
+                    pickerStatus.classList.add("error");
+                    return;
+                }
+                showLocationSuggestion(lat, lon);
+            }, problem => {
+                pickerStatus.textContent = `Could not get GPS location: ${problem.message}`;
+                pickerStatus.classList.add("error");
+            }, {enableHighAccuracy: true, timeout: 10000, maximumAge: 30000});
+        };
+        if (!coordinateFieldsBound) {
+            for (const field of [form.elements.latitude, form.elements.longitude]) {
+                field.addEventListener("input", () => {
+                    clearLocationSuggestion();
+                    pickerStatus.textContent = "Coordinates updated. Verify the latitude and longitude before saving.";
+                    pickerStatus.classList.remove("error");
                 });
-            } else { pickerAdvancedMarker.map = pickerMap; pickerAdvancedMarker.position = {lat, lng: lon}; }
-            status.textContent = `Preview: ${lat.toFixed(6)}, ${lon.toFixed(6)}. Drag the marker to adjust, then save.`;
-        } else if (pickerMap && window.L) {
-            if (!pickerMarker) pickerMarker = window.L.marker([lat, lon], {draggable: true}).addTo(pickerMap);
-            else pickerMarker.setLatLng([lat, lon]);
-            if (!pickerMarker._canopyDragBound) {
-                pickerMarker.on("dragend", event => setPoint(event.target.getLatLng().lat, event.target.getLatLng().lng, true));
-                pickerMarker._canopyDragBound = true;
             }
-            status.textContent = `Preview: ${lat.toFixed(6)}, ${lon.toFixed(6)}. Save the site to keep this location.`;
+            coordinateFieldsBound = true;
         }
-        status.classList.remove("error");
-    }
-    let pickerAdvancedMarkerClass;
-    function setPointFromFields(center) {
-        const latValue = form.elements.latitude.value.trim(), lonValue = form.elements.longitude.value.trim();
-        const lat = Number(latValue), lon = Number(lonValue);
-        if (!latValue || !lonValue || !Number.isFinite(lat) || !Number.isFinite(lon)
-                || lat < 4.2 || lat > 21.5 || lon < 116.5 || lon > 127.5) {
-            if (pickerGoogle) pickerAdvancedMarker && (pickerAdvancedMarker.map = null);
-            else { pickerMarker?.remove(); pickerMarker = null; }
-            byId("site-picker-status").textContent = "Enter valid latitude and longitude inside the Philippines, or select a map point.";
-            return;
+        const lat = Number(record?.latitude), lon = Number(record?.longitude);
+        if (record?.latitude != null && record?.longitude != null
+                && Number.isFinite(lat) && Number.isFinite(lon)) {
+            pickerStatus.textContent = `Saved site coordinates: ${lat}, ${lon}. Search for another place or edit the fields.`;
         }
-        setPoint(lat, lon, false);
-        if (center) pickerGoogle ? (pickerMap.setCenter({lat, lng: lon}), pickerMap.setZoom(14)) : pickerMap.setView([lat, lon], 14);
     }
 
     function clearErrors() {
@@ -600,7 +451,7 @@ async function recordsPage(root) {
 
     function edit(record) {
         if (saving) return;
-        cancelBarangayLookup();
+        cancelLocationSearch();
         if (resource === "sites") clearLocationSuggestion();
         selectionVersion++;
         selected = record?.id ?? null;
@@ -754,7 +605,7 @@ async function recordsPage(root) {
     }
     if (add) add.onclick = () => edit();
     byId("cancel-record").onclick = () => {
-        cancelBarangayLookup();
+        cancelLocationSearch();
         selectionVersion++;
         contextVersion++;
         editor.hidden = true;

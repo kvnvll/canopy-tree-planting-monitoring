@@ -209,7 +209,6 @@ def create_app(config=None):
     app.config.update(SECRET_KEY=secret or secrets.token_hex(32), SQLALCHEMY_DATABASE_URI=database,
                       SESSION_COOKIE_SECURE=secure, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_HTTPONLY=True, MAX_CONTENT_LENGTH=2 * 1024**2,
-                      GOOGLE_MAPS_API_KEY=os.getenv("GOOGLE_MAPS_API_KEY", ""),
                       SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True})
     app.config.update(config or {})
     db.init_app(app)
@@ -476,8 +475,7 @@ def create_app(config=None):
             "visits": ("Batch", "Date", "Alive", "Dead", "Unaccounted", "Notes"),
             "users": ("Username", "Role", "Site assignments"),
         }
-        return render_template("records.html", resource=resource, today=today(), fields=columns[resource],
-                               google_maps_api_key=app.config["GOOGLE_MAPS_API_KEY"])
+        return render_template("records.html", resource=resource, today=today(), fields=columns[resource])
 
     @app.route("/monitoring/settings", methods=["GET", "POST"])
     def monitoring_settings():

@@ -295,7 +295,7 @@ class SystemTests(unittest.TestCase):
         self.assertIn(b'id="login-password" required type="password"', page.data)
         self.assertIn(b'id="toggle-login-password" aria-controls="login-password" aria-label="Show password" aria-pressed="false">Show</button>',
                       page.data)
-        self.assertIn(b"canopy-location-picker-20261215-1", page.data)
+        self.assertIn(b"canopy-location-picker-20261215-2", page.data)
 
     def test_role_starting_actions_and_sample_csv(self):
         self.login()

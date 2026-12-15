@@ -149,9 +149,8 @@ If `py` is unavailable, run `-m venv .venv` with a full Python 3.11+ installatio
 | DEMO_ADMIN_PASSWORD | Password to hash when creating demo admins, minimum 12 characters |
 | DEMO_MONITOR_PASSWORD | Password to hash when creating demo monitors, minimum 12 characters |
 | PORT | Local 5000 default, assigned by Render when hosted |
-| GOOGLE_MAPS_API_KEY | Optional key for the Google Maps view in the site location picker. |
 
-Place-name searches use the authenticated server-side Nominatim endpoint and do not require a Google Maps key. Search results are approximate; choose the exact point on the map before saving coordinates.
+Place-name searches use the authenticated server-side Nominatim endpoint. Search results are approximate; verify the latitude and longitude before saving coordinates.
 
 The app reads environment variables first, then `.env.local`, then `.env`. A local server with Neon configured will read and write that Neon branch.
 
