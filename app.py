@@ -428,17 +428,76 @@ def create_app(config=None):
         sites = db.session.scalars(visible(Site, g.user).order_by(Site.name)).all()
         species_names = reports.species_names(db.session.scalars(
             visible(Batch, g.user).with_only_columns(Batch.species).distinct()))
-        filters = request.args.to_dict()
+        filters = {key: request.args.get(key, "") for key in ("as_of", "site_id", "species")}
         if filters.get("site_id"):
             filters["site_id"] = str(integer(filters["site_id"], "Site ID", 1))
         species_key = filters.get("species", "").strip().casefold()
         if species_key in species_names:
             filters["species"] = species_names[species_key]
         report = reports.generate(g.user, filters)
+        filters["as_of"] = report["as_of"]
+        query_filters = {key: value for key, value in filters.items() if value}
+        search = text(request.args, "q", limit=120, required=False).casefold()
+        print_mode = request.args.get("print") == "1"
+        sort = request.args.get("sort", "batch_id")
+        sort_keys = {
+            "batch_id": lambda row: row["batch_id"],
+            "site": lambda row: row["site"].casefold(),
+            "species": lambda row: row["species"].casefold(),
+            "planted": lambda row: row["planted"],
+            "visited_on": lambda row: row["visited_on"] or "",
+            "alive": lambda row: (row["alive"] is None, row["alive"] or 0),
+            "dead": lambda row: (row["dead"] is None, row["dead"] or 0),
+            "unaccounted": lambda row: (row["unaccounted"] is None, row["unaccounted"] or 0),
+            "rate": lambda row: (row["rate"] is None, row["rate"] or 0),
+        }
+        if sort not in sort_keys:
+            raise RuleError("Select a valid batch result sort field.")
+        direction = request.args.get("direction", "asc")
+        if direction not in ("asc", "desc"):
+            raise RuleError("Select a valid batch result sort direction.")
+        per_page = integer(request.args.get("per_page", "25"), "Records per page", 1)
+        if per_page not in (10, 25, 50, 100):
+            raise RuleError("Records per page must be 10, 25, 50, or 100.")
+        page = integer(request.args.get("page", "1"), "Page", 1)
+        rows = report["rows"]
+        if search:
+            rows = [row for row in rows if search in " ".join(
+                (str(row["batch_id"]), row["site"], row["species"], row["visited_on"] or "",
+                 reports.STATUS_LABELS[row["status"]])).casefold()]
+        rows = sorted(rows, key=sort_keys[sort], reverse=direction == "desc")
+        total_rows = len(rows)
+        total_pages = 1 if print_mode else max(1, (total_rows + per_page - 1) // per_page)
+        page = 1 if print_mode else min(page, total_pages)
+        page_numbers = range(max(1, page - 2), min(total_pages, page + 2) + 1)
+        displayed_pages = set(page_numbers) | {1, total_pages}
+        table_state = dict(q=search, sort=sort, direction=direction, per_page=per_page, page=page)
+        page_urls = {
+            number: url_for(request.endpoint, **query_filters, q=search, sort=sort, direction=direction,
+                            per_page=per_page, page=number)
+            for number in displayed_pages
+        }
+        sort_urls = {
+            key: url_for(request.endpoint, **query_filters, q=search, sort=key,
+                         direction="desc" if sort == key and direction == "asc" else "asc",
+                         per_page=per_page, page=1)
+            for key in sort_keys
+        }
+        previous_url = url_for(request.endpoint, **query_filters, q=search, sort=sort, direction=direction,
+                               per_page=per_page, page=page - 1) if page > 1 else None
+        next_url = url_for(request.endpoint, **query_filters, q=search, sort=sort, direction=direction,
+                           per_page=per_page, page=page + 1) if page < total_pages else None
+        report_rows = rows if print_mode else rows[(page - 1) * per_page:page * per_page]
         title = ("Survival report" if request.path == "/reports" else
                  "Program dashboard" if g.user.role == "admin" else "Field dashboard")
         return render_template("report.html", title=title, sites=sites, species=species_names.values(),
-                               report=report, today=today(), filters=filters,
+                               report=report, report_rows=report_rows, today=today(), filters=filters,
+                               table_state=table_state, table_sort_urls=sort_urls, page_urls=page_urls,
+                               page_numbers=page_numbers, previous_url=previous_url, next_url=next_url,
+                               print_mode=print_mode,
+                               total_rows=total_rows, total_pages=total_pages,
+                               page_start=(page - 1) * per_page + 1 if total_rows else 0,
+                               page_end=min(page * per_page, total_rows),
                                selected_site=next((site.name for site in sites
                                                    if str(site.id) == filters.get("site_id")), None))
 
@@ -636,8 +695,18 @@ def create_app(config=None):
         report = reports.generate(g.user, request.args)
         if request.path.endswith(".csv"):
             return Response(reports.export(report), mimetype="text/csv",
-                            headers={"Content-Disposition": "attachment; filename=survival-report.csv"})
+                            headers={"Content-Disposition": "attachment; filename=survival-report.csv",
+                                     "Content-Type": "text/csv; charset=utf-8"})
         return jsonify(report)
+
+    @app.get("/api/survival-reports/export.xlsx")
+    def api_report_xlsx():
+        report = reports.generate(g.user, request.args)
+        return Response(
+            reports.export_xlsx(report),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename=survival-report.xlsx"},
+        )
 
     @app.get("/api/species")
     def api_species():

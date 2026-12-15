@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+from openpyxl import load_workbook
 from PIL import Image
 from werkzeug.security import generate_password_hash
 from werkzeug.test import EnvironBuilder
@@ -277,7 +278,16 @@ class SystemTests(unittest.TestCase):
         self.assertNotIn("style-src-attr", page.headers["Content-Security-Policy"])
         self.assertIn("no-store", page.headers["Cache-Control"])
         download = self.client.get("/api/survival-reports/export.csv?site_id=2")
-        self.assertEqual(next(csv.DictReader(io.StringIO(download.text)))["site"], "'＝1+2")
+        csv_rows = list(csv.reader(io.StringIO(download.text.lstrip("\ufeff"))))
+        self.assertTrue(all(len(row) == len(reports.EXPORT_HEADERS) for row in csv_rows))
+        self.assertEqual(csv_rows[0][0], "Survival Report")
+        self.assertEqual(csv_rows[1][:2], ["Report date", report["as_of"]])
+        self.assertEqual(csv_rows[3], reports.EXPORT_HEADERS)
+        self.assertEqual(csv_rows[4][1], "'＝1+2")
+        workbook = load_workbook(io.BytesIO(
+            self.client.get("/api/survival-reports/export.xlsx?site_id=2").data), data_only=True)
+        self.assertEqual(workbook["Survival Report"]["B6"].value, "'＝1+2")
+        self.assertNotEqual(workbook["Survival Report"]["B6"].data_type, "f")
 
     def test_rejected_sign_in_keeps_username_and_clears_password(self):
         token = self.client.get("/login", headers={"Accept": "application/json"}).json["csrf"]
@@ -295,7 +305,7 @@ class SystemTests(unittest.TestCase):
         self.assertIn(b'id="login-password" required type="password"', page.data)
         self.assertIn(b'id="toggle-login-password" aria-controls="login-password" aria-label="Show password" aria-pressed="false">Show</button>',
                       page.data)
-        self.assertIn(b"canopy-location-picker-20261215-2", page.data)
+        self.assertIn(b"canopy-report-export-20261216-1", page.data)
 
     def test_role_starting_actions_and_sample_csv(self):
         self.login()
@@ -393,6 +403,11 @@ class SystemTests(unittest.TestCase):
         self.assertEqual((result["summary"]["planted"], result["summary"]["dead"],
                           result["summary"]["unaccounted"]), (1150, 50, 10))
         self.assertEqual(len(result["awaiting"]), 1)
+        page = self.client.get("/reports?as_of=2025-02-28")
+        self.assertIn(b'<svg viewBox="0 0 100 100"', page.data)
+        self.assertIn(b"trend-bar status-healthy", page.data)
+        self.assertIn(b"trend-bar status-moderate", page.data)
+        self.assertNotIn(b'style="--height:', page.data)
 
     def test_fresh_user_creation_assignment_and_visit(self):
         self.login()
@@ -472,13 +487,61 @@ class SystemTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/survival-reports?as_of=2025-01-01").json["summary"]["rate"])
         csv = self.client.get("/api/survival-reports/export.csv?site_id=1")
         self.assertEqual(csv.status_code, 200)
+        self.assertIn(b"Survival Report", csv.data)
+        self.assertIn(b"Latest inspection date", csv.data)
         self.assertIn(b"75.00", csv.data)
         self.assertNotIn(b"Molave", csv.data)
+        excel = self.client.get("/api/survival-reports/export.xlsx?site_id=1")
+        self.assertEqual(excel.status_code, 200)
+        self.assertEqual(excel.mimetype, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        workbook = load_workbook(io.BytesIO(excel.data), data_only=True)
+        sheet = workbook["Survival Report"]
+        self.assertEqual(sheet["A1"].value, "Canopy Tree Planting Program — Survival Report")
+        self.assertEqual(sheet["A5"].value, "Batch ID")
+        self.assertEqual(sheet["E5"].value, "Latest inspection date")
+        self.assertEqual(sheet["E6"].number_format, "yyyy-mm-dd")
+        self.assertEqual(sheet["I6"].number_format, "0.00%")
+        self.assertEqual(sheet["I6"].value, 0.75)
+        self.assertEqual(sheet.freeze_panes, "A6")
+        self.assertEqual(sheet.page_setup.orientation, "landscape")
+        self.assertGreater(sheet.column_dimensions["C"].width, 20)
+        report_page = self.client.get("/reports")
+        self.assertEqual(report_page.data.count(b"Download report (.xlsx)"), 1)
+        self.assertNotIn(b"Download CSV", report_page.data)
         for path in ("/", "/reports", "/pipeline", "/architecture", "/compare", "/batches/1"):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
                 response.close()
+
+    def test_batch_report_pagination_search_and_sort_preserve_report_scope(self):
+        with self.app.app_context():
+            db.session.add_all([
+                Batch(site_id=1, species="Page Species", planted_on=date(2025, 1, 1), planted=10)
+                for _ in range(26)
+            ])
+            db.session.commit()
+        self.login()
+        page = self.client.get(
+            "/reports?site_id=1&q=Page%20Species&per_page=10&page=2&sort=species&direction=desc"
+        )
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Showing 11", page.data)
+        self.assertIn(b"of 26 matching batch results", page.data)
+        self.assertIn(b"0 of 28 batches monitored", page.data)
+        self.assertIn(b"aria-current=\"page\">2", page.data)
+        self.assertIn(b"q=page+species", page.data)
+        self.assertIn(b"per_page=10", page.data)
+        self.assertIn(b"direction=desc", page.data)
+        self.assertIn(b"Search batch results", page.data)
+        self.assertIn(b"Records per page", page.data)
+        print_page = self.client.get(
+            "/reports?site_id=1&q=Page%20Species&per_page=10&page=2&sort=species&direction=desc&print=1"
+        )
+        self.assertIn(b"Showing 1", print_page.data)
+        self.assertIn(b"of 26 matching batch results", print_page.data)
+        self.assertIn(b"Print full report", print_page.data)
+        self.assertEqual(print_page.data.count(b'<tr><td><a href="/batches/'), 26)
 
     def test_pipeline_mixed_input_and_rerun(self):
         self.login("testmonitor", "monitor-test-only")

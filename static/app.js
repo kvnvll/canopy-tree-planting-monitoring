@@ -769,7 +769,16 @@ if (passwordToggle) {
     };
 }
 if (byId("records")) recordsPage(byId("records"));
-if (byId("print")) byId("print").onclick = () => window.print();
+const printButton = byId("print");
+if (printButton) printButton.onclick = () => {
+    const url = new URL(location.href);
+    url.searchParams.set("print", "1");
+    url.searchParams.set("page", "1");
+    location.assign(url);
+};
+if (new URLSearchParams(location.search).get("print") === "1") {
+    window.addEventListener("load", () => window.print(), {once: true});
+}
 const notificationDismiss = byId("app-notification-dismiss");
 if (notificationDismiss) notificationDismiss.onclick = () => {
     byId("app-notification").hidden = true;

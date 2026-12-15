@@ -35,8 +35,9 @@ window.initPangasinanMap = async function (root) {
     const municipalityNames = JSON.parse(root.dataset.municipalities || "[]");
     const localities = new Set(municipalityNames.map(normalizeLocality));
     const labelStatus = value => ({
-        healthy:"Healthy", moderate:"Warning", danger:"Critical", no_data:"Not Yet Monitored"
-    }[value] || "Not Yet Monitored");
+        healthy:"Healthy / Alive", moderate:"Warning / At Risk", danger:"Dead / Critical",
+        no_data:"Unmonitored / No Data"
+    }[value] || "Unmonitored / No Data");
     const displayCount = value => value == null ? "No data" : `${Number(value).toLocaleString()} seedlings`;
     let L, map, provinceGeometry, provinceLayer, municipalityLayer, markerCluster, selected = null;
     let markers = [], municipalities = [], activeTiles = null, hoverPopup = null, boundaryWarning = "";
@@ -263,7 +264,7 @@ window.initPangasinanMap = async function (root) {
         const button = make("button");
         button.type = "button";
         button.className = `map-tree-marker ${site.status}`;
-        button.setAttribute("aria-label", `${site.name}, ${site.survival_rate == null
+        button.setAttribute("aria-label", `${site.name}, ${labelStatus(site.status)}, ${site.survival_rate == null
             ? "no survival data" : `${site.survival_rate.toFixed(1)} percent survival`}`);
         const icon = make("span");
         icon.className = "map-tree-icon";
@@ -422,9 +423,9 @@ window.initPangasinanMap = async function (root) {
                 no_data:sites.filter(site => site.status === "no_data").length
             } : data.summary;
             if (data.thresholds) {
-                byId("map-status-filter").options[1].text = `Healthy · ${data.thresholds.healthy}%+`;
-                byId("map-status-filter").options[2].text = `Warning · ${data.thresholds.warning}–${data.thresholds.healthy - 0.01}%`;
-                byId("map-status-filter").options[3].text = `Critical · Below ${data.thresholds.warning}%`;
+                byId("map-status-filter").options[1].text = `Healthy / Alive · ${data.thresholds.healthy}%+`;
+                byId("map-status-filter").options[2].text = `Warning / At Risk · ${data.thresholds.warning}–${data.thresholds.healthy - 0.01}%`;
+                byId("map-status-filter").options[3].text = `Dead / Critical · Below ${data.thresholds.warning}%`;
             }
             byId("map-stat-healthy").textContent = summary.healthy;
             byId("map-stat-moderate").textContent = summary.moderate;

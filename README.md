@@ -104,6 +104,7 @@ Session login and `X-CSRF-Token` are required for writes. GET `/login` with `Acc
 | DELETE | /api/visits/{id} | Remove inspection | — | 204 | Admin |
 | GET | /api/survival-reports | As-of report with optional as_of, site_id, species | — | 200 `{"as_of":"2025-02-01","rows":[],"summary":{},"municipalities":{}}` | Both, scoped |
 | GET | /api/survival-reports/export.csv | Same report as CSV | — | 200 text/csv | Both, scoped |
+| GET | /api/survival-reports/export.xlsx | Formatted spreadsheet report | — | 200 application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | Both, scoped |
 | GET | /api/pipeline-runs, /api/pipeline-runs/{id} | Browse import logs | — | 200 `{"id":1,"stages":[],"rejected":[]}` | Both, scoped |
 | POST | /api/pipeline-runs | Import visits | multipart file | 201 pipeline run | Both, scoped |
 | GET | /api/species?q=Pterocarpus | Scientific-name search | — | 200 `{"results":[{"gbif_id":42,"scientific_name":"Pterocarpus indicus"}]}` | Both |
@@ -115,6 +116,8 @@ Session login and `X-CSRF-Token` are required for writes. GET `/login` with `Acc
 | POST, DELETE | /api/{sites,batches,visits}/{id}/photo | Replace or remove the record's photo | multipart photo and optional caption, or — for DELETE | 200 metadata or 204 | Admin or assigned reporting monitor for own visits |
 
 Collection responses return arrays. Examples omit fields for readability. [REST Client requests](docs/api.http)
+
+The survival report table supports URL-backed search, sorting, and page sizes without changing the report totals, which remain calculated across all eligible records for the selected filters. The report UI downloads a formatted XLSX workbook with readable column widths, styled headers, wrapped text, formatted dates and percentages, and print setup. The CSV endpoint remains available for integrations; CSV files cannot store visual styling or Excel column widths.
 
 ## 9. External APIs
 

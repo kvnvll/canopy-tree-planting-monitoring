@@ -12,7 +12,7 @@
     <label class="map-search-field"><span class="sr-only">Search planting site</span><input id="map-search" type="search" placeholder="Search planting site…" autocomplete="off"></label>
     <label><span class="sr-only">Filter by municipality</span><select id="map-municipality"><option value="">All municipalities</option></select></label>
     <label><span class="sr-only">Filter by planting batch</span><select id="map-batch"><option value="">All planting batches</option></select></label>
-    <label><span class="sr-only">Filter by survival status</span><select id="map-status-filter"><option value="">All statuses</option><option value="healthy">Healthy</option><option value="moderate">Warning</option><option value="danger">Critical</option><option value="no_data">Not yet monitored</option></select></label>
+    <label><span class="sr-only">Filter by survival status</span><select id="map-status-filter"><option value="">All statuses</option><option value="healthy">Healthy / Alive</option><option value="moderate">Warning / At Risk</option><option value="danger">Dead / Critical</option><option value="no_data">Unmonitored / No Data</option></select></label>
     <button class="secondary" id="map-clear" type="button">Clear filters</button>
     <a class="button secondary map-demo-toggle" href="{{ '/mapping' if request.args.get('demo') == '1' else '/mapping?demo=1' }}">{{ 'Exit demo' if request.args.get('demo') == '1' else 'Show demo examples' }}</a>
     <span class="map-site-count" id="map-site-count" role="status">Loading planting sites…</span>
@@ -26,10 +26,10 @@
       </div>
       <div class="map-legend" aria-label="Survival status legend">
         <strong>Site status</strong>
-        <span><i class="map-dot healthy"></i>Healthy</span>
-        <span><i class="map-dot moderate"></i>Warning</span>
-        <span><i class="map-dot danger"></i>Critical</span>
-        <span><i class="map-dot no-data"></i>Not yet monitored</span>
+        <span><i class="map-dot healthy" aria-hidden="true"></i>Healthy / Alive</span>
+        <span><i class="map-dot moderate" aria-hidden="true"></i>Warning / At Risk</span>
+        <span><i class="map-dot danger" aria-hidden="true"></i>Dead / Critical</span>
+        <span><i class="map-dot no-data" aria-hidden="true"></i>Unmonitored / No Data</span>
       </div>
       <aside class="map-statistics" aria-label="Map statistics">
         <div><strong id="map-stat-total">0</strong><span>Total registered</span></div>
