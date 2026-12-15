@@ -20,7 +20,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from models import (AccountRecovery, Batch, BatchSchedule, FieldPhoto, InspectionEdit, LoginSession, PipelineRun,
                     ProgramSettings, Site, User, Visit, db)
 from pipeline.run import import_visits
-from services import gbif, monitoring, photos, reports
+from services import gbif, location_search, monitoring, photos, reports
 from services.rules import (MAX_INTEGER, RuleError, batch_values, day, find, integer, lock_batches, site_values,
                             text, today, valid_password, visible, visit_values)
 
@@ -644,6 +644,10 @@ def create_app(config=None):
     @app.get("/api/species")
     def api_species():
         return jsonify(results=gbif.search(request.args.get("q", "")))
+
+    @app.get("/api/location-search")
+    def api_location_search():
+        return jsonify(results=location_search.search(request.args.get("q", "")))
 
     @app.route("/api/users", methods=["GET", "POST"])
     @app.route("/api/users/<int:key>", methods=["GET", "PUT", "DELETE"])

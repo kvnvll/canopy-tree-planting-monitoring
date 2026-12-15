@@ -14,6 +14,7 @@ from werkzeug.security import generate_password_hash
 
 from app import create_app
 from models import Batch, InspectionEdit, Site, User, Visit, db
+from services import location_search
 from services.monitoring import schedule
 from services.reports import PANGASINAN_LOCALITIES
 
@@ -150,6 +151,25 @@ class MonitoringTests(unittest.TestCase):
         dagupan = next(item for item in data["municipalities"] if item["name"] == "Dagupan City")
         self.assertIn("Barangay I", dagupan["barangays"])
         self.assertIn("Bonuan Gueset", dagupan["barangays"])
+
+    def test_location_search_uses_server_geocoder_and_limits_results_to_pangasinan(self):
+        location_search._lookup.cache_clear()
+        self.addCleanup(location_search._lookup.cache_clear)
+        self.assertEqual(self.client.get("/api/location-search?q=Lingayen").status_code, 401)
+        self.login("admin")
+        payload = [
+            {"lat": "16.0194", "lon": "120.2298"},
+            {"lat": "14.5995", "lon": "120.9842"},
+            {"lat": "invalid", "lon": "120.5"},
+        ]
+        with patch("services.location_search._wait_for_request_slot"), patch(
+                "services.location_search.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())) as remote:
+            response = self.client.get("/api/location-search?q=Lingayen")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["results"], [{"lat": 16.0194, "lon": 120.2298}])
+        outbound = remote.call_args.args[0]
+        self.assertIn("viewbox=119.5%2C16.6%2C121.2%2C15.6", outbound.full_url)
+        self.assertIn("CanopyTreePlantingMonitoring", outbound.get_header("User-agent"))
 
     def test_pangasinan_map_uses_latest_reports_and_site_permissions(self):
         self.assertEqual(len(PANGASINAN_LOCALITIES), 48)

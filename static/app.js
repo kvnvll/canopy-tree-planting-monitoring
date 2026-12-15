@@ -287,7 +287,7 @@ async function recordsPage(root) {
         renderBarangayOptions(municipalityField.value, record?.barangay ?? "");
     }
 
-    let pickerMap, pickerMarker, pickerAdvancedMarker, pickerGoogle, pickerPlaces;
+    let pickerMap, pickerMarker, pickerAdvancedMarker, pickerGoogle;
     let pickerBarangayTimer, pickerLookupVersion = 0, lastNominatimRequest = 0;
     let nominatimQueue = Promise.resolve();
     function cancelBarangayLookup() {
@@ -299,12 +299,7 @@ async function recordsPage(root) {
             const delay = Math.max(0, 1100 - (Date.now() - lastNominatimRequest));
             if (delay) await new Promise(resolve => window.setTimeout(resolve, delay));
             lastNominatimRequest = Date.now();
-            const params = new URLSearchParams({format:"jsonv2", limit:"5", countrycodes:"ph", bounded:"1",
-                viewbox:"116.5,21.5,127.5,4.2", q:query});
-            const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`,
-                {headers:{Accept:"application/json"}});
-            if (!response.ok) throw new Error("Location search is temporarily unavailable.");
-            return response.json();
+            return (await api(`/api/location-search?q=${encodeURIComponent(query)}`)).results;
         });
         nominatimQueue = request.catch(() => {});
         return request;
@@ -317,17 +312,19 @@ async function recordsPage(root) {
         byId("site-search-coordinate-preview").hidden = true;
     }
     function showLocationSuggestion(lat, lon) {
-        if (pickerGoogle) {
+        if (pickerGoogle && pickerMap) {
             pickerMap.setCenter({lat, lng:lon});
             pickerMap.setZoom(15);
-        } else {
+        } else if (pickerMap) {
             pickerMap.setView([lat, lon], 15);
         }
         byId("site-search-latitude").textContent = lat.toFixed(6);
         byId("site-search-longitude").textContent = lon.toFixed(6);
         byId("site-search-coordinate-preview").hidden = false;
         const status = byId("site-picker-status");
-        status.textContent = "Approximate barangay area found. Click the exact planting location to set coordinates; this search did not change the coordinate fields.";
+        status.textContent = pickerMap
+            ? "Approximate location found. Click the exact planting point to set coordinates; this search did not change the coordinate fields."
+            : "Approximate location found. Coordinates are shown below; the map is unavailable, so verify the exact point before saving.";
         status.classList.remove("error");
     }
     function scheduleBarangayLookup() {
@@ -366,14 +363,41 @@ async function recordsPage(root) {
         const host = byId("site-picker-map");
         if (resource !== "sites" || !host) return;
         const pickerStatus = byId("site-picker-status");
+        const locationSearch = byId("site-location-search");
+        const searchButton = byId("site-location-search-button");
+        const searchLocation = async () => {
+            const query = locationSearch.value.trim();
+            clearLocationSuggestion();
+            if (query.length < 2) {
+                pickerStatus.textContent = "Enter a place name to search.";
+                pickerStatus.classList.remove("error");
+                return;
+            }
+            searchButton.disabled = true;
+            pickerStatus.textContent = "Searching...";
+            pickerStatus.classList.remove("error");
+            try {
+                const place = pangasinanPlace(await searchNominatim(query));
+                if (!place) throw new Error("No Pangasinan location was found. Try a nearby barangay or choose the exact point on the map.");
+                showLocationSuggestion(Number(place.lat), Number(place.lon));
+            } catch (problem) {
+                pickerStatus.textContent = problem.message;
+                pickerStatus.classList.add("error");
+            } finally {
+                searchButton.disabled = false;
+            }
+        };
+        searchButton.onclick = searchLocation;
+        locationSearch.onkeydown = event => {
+            if (event.key === "Enter") { event.preventDefault(); searchLocation(); }
+        };
         try {
             if (host.dataset.googleMapsKey) {
                 pickerGoogle = await loadGoogleMaps(host.dataset.googleMapsKey);
-                const [{Map}, markerLib, placesLib] = await Promise.all([
-                    pickerGoogle.importLibrary("maps"), pickerGoogle.importLibrary("marker"), pickerGoogle.importLibrary("places")
+                const [{Map}, markerLib] = await Promise.all([
+                    pickerGoogle.importLibrary("maps"), pickerGoogle.importLibrary("marker")
                 ]);
                 pickerAdvancedMarkerClass = markerLib.AdvancedMarkerElement;
-                pickerPlaces = placesLib.Place;
                 if (!pickerMap) {
                     const bounds = new pickerGoogle.LatLngBounds({lat: 4.2, lng: 116.5}, {lat: 21.5, lng: 127.5});
                     pickerMap = new Map(host, {center: {lat: 12.8797, lng: 121.774}, zoom: 5,
@@ -382,31 +406,6 @@ async function recordsPage(root) {
                         zoomControl: true, mapTypeControl: true, fullscreenControl: false, streetViewControl: false});
                     pickerMap.addListener("click", event => setPoint(event.latLng.lat(), event.latLng.lng(), true));
                     bindCoordinatePickerFields();
-                    const locationSearch = byId("site-location-search");
-                    const searchLocation = async () => {
-                        const query = locationSearch.value.trim();
-                        clearLocationSuggestion();
-                        if (query.length < 2) { pickerStatus.textContent = "Enter a place name to search."; return; }
-                        const button = byId("site-location-search-button");
-                        button.disabled = true;
-                        try {
-                            const {places} = await pickerPlaces.searchByText({textQuery: `${query} Philippines`,
-                                fields: ["displayName", "formattedAddress", "location"], maxResultCount: 8, region: "ph",
-                                locationRestriction: new pickerGoogle.LatLngBounds({lat: 4.2, lng: 116.5}, {lat: 21.5, lng: 127.5})});
-                            const place = (places || []).find(item => item.location
-                                && item.location.lat() >= 4.2 && item.location.lat() <= 21.5
-                                && item.location.lng() >= 116.5 && item.location.lng() <= 127.5
-                                && item.location.lat() >= 15.6 && item.location.lat() <= 16.6
-                                && item.location.lng() >= 119.5 && item.location.lng() <= 121.2);
-                            if (!place) throw new Error("No Pangasinan place was found. Try a nearby barangay or landmark.");
-                            showLocationSuggestion(place.location.lat(), place.location.lng());
-                        } catch (error) { pickerStatus.textContent = error.message; pickerStatus.classList.add("error"); }
-                        finally { button.disabled = false; }
-                    };
-                    byId("site-location-search-button").onclick = searchLocation;
-                    locationSearch.addEventListener("keydown", event => {
-                        if (event.key === "Enter") { event.preventDefault(); searchLocation(); }
-                    });
                     byId("site-use-location").onclick = () => {
                         if (!navigator.geolocation) { pickerStatus.textContent = "GPS is not available in this browser."; return; }
                         navigator.geolocation.getCurrentPosition(({coords}) => {
@@ -435,17 +434,6 @@ async function recordsPage(root) {
                         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(pickerMap);
                     pickerMap.on("click", event => setPoint(event.latlng.lat, event.latlng.lng, true));
                     bindCoordinatePickerFields();
-                    byId("site-location-search-button").onclick = async () => {
-                        const query = byId("site-location-search").value.trim();
-                        clearLocationSuggestion();
-                        if (!query) { pickerStatus.textContent = "Enter a place or address to search."; return; }
-                        pickerStatus.textContent = "Searching...";
-                        try {
-                            const place = pangasinanPlace(await searchNominatim(query));
-                            if (!place) throw new Error("No Pangasinan location was found. Try a nearby barangay or choose the exact point on the map.");
-                            showLocationSuggestion(Number(place.lat), Number(place.lon));
-                        } catch (problem) { pickerStatus.textContent = problem.message; }
-                    };
                     byId("site-use-location").onclick = () => {
                         if (!navigator.geolocation) return;
                         navigator.geolocation.getCurrentPosition(({coords}) => {
