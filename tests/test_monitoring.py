@@ -5,6 +5,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 from PIL import Image
@@ -174,6 +175,20 @@ class MonitoringTests(unittest.TestCase):
         outbound = remote.call_args.args[0]
         self.assertIn("viewbox=119.5%2C16.6%2C121.2%2C15.6", outbound.full_url)
         self.assertIn("CanopyTreePlantingMonitoring", outbound.get_header("User-agent"))
+
+    def test_location_search_retries_transient_provider_errors(self):
+        location_search._lookup.cache_clear()
+        self.addCleanup(location_search._lookup.cache_clear)
+        self.login("admin")
+        unavailable = HTTPError(
+            "https://nominatim.openstreetmap.org/search", 503, "Unavailable", {}, io.BytesIO())
+        payload = io.BytesIO(json.dumps([{"lat": "16.0194", "lon": "120.2298"}]).encode())
+        with patch("services.location_search._wait_for_request_slot"), patch(
+                "services.location_search.urlopen", side_effect=[unavailable, payload]) as remote:
+            response = self.client.get("/api/location-search?q=Lingayen")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["results"], [{"lat": 16.0194, "lon": 120.2298}])
+        self.assertEqual(remote.call_count, 2)
 
     def test_pangasinan_map_uses_latest_reports_and_site_permissions(self):
         self.assertEqual(len(PANGASINAN_LOCALITIES), 48)

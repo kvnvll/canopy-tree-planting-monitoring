@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from functools import lru_cache
 from threading import Lock
@@ -11,6 +12,7 @@ from services.rules import RuleError
 
 _request_lock = Lock()
 _next_request_time = 0.0
+_logger = logging.getLogger(__name__)
 
 
 def search(query):
@@ -42,30 +44,41 @@ def _lookup(query, cache_window):
             "User-Agent": "CanopyTreePlantingMonitoring/1.0 (+https://github.com/kvnvll/canopy-tree-planting-monitoring)",
         },
     )
-    _wait_for_request_slot()
-    try:
-        with urlopen(remote, timeout=8) as response:
-            payload = json.load(response)
-        if not isinstance(payload, list):
-            raise TypeError("results")
-        results = []
-        for item in payload:
-            if not isinstance(item, dict):
+    for attempt in range(2):
+        _wait_for_request_slot()
+        try:
+            with urlopen(remote, timeout=8) as response:
+                payload = json.load(response)
+            if not isinstance(payload, list):
+                raise TypeError("results")
+            results = []
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    latitude, longitude = float(item["lat"]), float(item["lon"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if (math.isfinite(latitude) and math.isfinite(longitude)
+                        and 15.6 <= latitude <= 16.6 and 119.5 <= longitude <= 121.2):
+                    results.append({"lat": latitude, "lon": longitude})
+            return results
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if attempt == 0 and status in {500, 502, 503, 504}:
+                _logger.warning("Nominatim returned HTTP %s; retrying location search", status)
                 continue
-            try:
-                latitude, longitude = float(item["lat"]), float(item["lon"])
-            except (KeyError, TypeError, ValueError):
+            message = ("Location search is being rate limited. Try again shortly."
+                       if status == 429 else "Location search is temporarily unavailable.")
+            break
+        except (URLError, TimeoutError, OSError):
+            if attempt == 0:
+                _logger.warning("Nominatim connection failed; retrying location search")
                 continue
-            if (math.isfinite(latitude) and math.isfinite(longitude)
-                    and 15.6 <= latitude <= 16.6 and 119.5 <= longitude <= 121.2):
-                results.append({"lat": latitude, "lon": longitude})
-        return results
-    except HTTPError as exc:
-        exc.close()
-        message = ("Location search is being rate limited. Try again shortly."
-                   if exc.code == 429 else "Location search is temporarily unavailable.")
-    except (URLError, TimeoutError, OSError):
-        message = "Location search could not be reached. Check your connection or try again."
-    except (ValueError, KeyError, TypeError, AttributeError):
-        message = "Location search returned an unexpected response."
+            message = "Location search could not be reached. Check your connection or try again."
+            break
+        except (ValueError, KeyError, TypeError, AttributeError):
+            message = "Location search returned an unexpected response."
+            break
     raise RuleError(message, 503)
