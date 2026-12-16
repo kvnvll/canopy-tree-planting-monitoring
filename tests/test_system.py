@@ -305,7 +305,7 @@ class SystemTests(unittest.TestCase):
         self.assertIn(b'id="login-password" required type="password"', page.data)
         self.assertIn(b'id="toggle-login-password" aria-controls="login-password" aria-label="Show password" aria-pressed="false">Show</button>',
                       page.data)
-        self.assertIn(b"canopy-report-export-20261216-1", page.data)
+        self.assertIn(b"canopy-species-period-20261217-1", page.data)
 
     def test_role_starting_actions_and_sample_csv(self):
         self.login()
@@ -316,7 +316,7 @@ class SystemTests(unittest.TestCase):
         self.assertNotIn(b"Pangasinan map", dashboard)
         sample = self.client.get("/pipeline/sample.csv")
         self.assertEqual(sample.status_code, 200)
-        self.assertTrue(sample.data.startswith(b"batch_id,visited_on,alive,dead"))
+        self.assertTrue(sample.data.lstrip(b"\xef\xbb\xbf").startswith(b"batch_id,visited_on,alive,dead"))
         sample.close()
         self.login("testmonitor", "monitor-test-only")
         dashboard = self.client.get("/").data
@@ -408,6 +408,30 @@ class SystemTests(unittest.TestCase):
         self.assertIn(b"trend-bar status-healthy", page.data)
         self.assertIn(b"trend-bar status-moderate", page.data)
         self.assertNotIn(b'style="--height:', page.data)
+
+    def test_monthly_and_yearly_species_trends_use_latest_batch_inspection(self):
+        self.login()
+        self.visit(day="2025-02-01", alive=80, dead=15)
+        self.visit(day="2025-02-20", alive=60, dead=20)
+        self.visit(batch=2, day="2025-02-15", alive=10, dead=35)
+        self.visit(day="2025-03-05", alive=90, dead=5)
+
+        report = self.client.get("/api/survival-reports?as_of=2025-03-31").json
+        february = next(point for point in report["monthly_trends"] if point["period"] == "2025-02")
+        march = next(point for point in report["monthly_trends"] if point["period"] == "2025-03")
+        year = next(point for point in report["yearly_trends"] if point["period"] == "2025")
+        self.assertEqual((february["top_alive_species"], february["alive_count"]), (["Narra"], 60))
+        self.assertEqual((february["top_dead_species"], february["dead_count"]), (["Molave"], 35))
+        self.assertEqual((march["top_alive_species"], march["alive_count"]), (["Narra"], 90))
+        self.assertEqual((march["top_dead_species"], march["dead_count"]), (["Narra"], 5))
+        self.assertEqual((year["top_alive_species"], year["alive_count"]), (["Narra"], 90))
+        self.assertEqual((year["top_dead_species"], year["dead_count"]), (["Molave"], 35))
+        historical = self.client.get("/api/survival-reports?as_of=2025-02-28").json
+        self.assertEqual([point["period"] for point in historical["monthly_trends"]], ["2025-02"])
+        self.assertEqual(historical["yearly_trends"][0]["alive_count"], 60)
+        page = self.client.get("/reports?as_of=2025-03-31")
+        self.assertIn(b"Monthly species trends", page.data)
+        self.assertIn(b"Yearly species trends", page.data)
 
     def test_fresh_user_creation_assignment_and_visit(self):
         self.login()
@@ -538,10 +562,18 @@ class SystemTests(unittest.TestCase):
         print_page = self.client.get(
             "/reports?site_id=1&q=Page%20Species&per_page=10&page=2&sort=species&direction=desc&print=1"
         )
+        self.assertIn(b"Canopy Planting Program", print_page.data)
+        self.assertIn(b"Survival Report", print_page.data)
+        self.assertIn(b"survival-report-hero", print_page.data)
         self.assertIn(b"Showing 1", print_page.data)
         self.assertIn(b"of 26 matching batch results", print_page.data)
         self.assertIn(b"Print full report", print_page.data)
         self.assertEqual(print_page.data.count(b'<tr><td><a href="/batches/'), 26)
+        print_styles = self.client.get("/static/style.css?v=canopy-species-period-20261217-1")
+        self.addCleanup(print_styles.close)
+        self.assertEqual(print_styles.status_code, 200)
+        self.assertIn(b"@page { margin: 0; }", print_styles.data)
+        self.assertIn(b"body,.app-body { padding: 10mm;", print_styles.data)
 
     def test_pipeline_mixed_input_and_rerun(self):
         self.login("testmonitor", "monitor-test-only")
@@ -570,8 +602,42 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/visits").json[0]["notes"], "two words")
         second = upload()
         self.assertEqual(second.json["stages"][4]["records_out"], 0)
+        self.assertEqual(second.json["stages"][4]["already_imported"], 1)
         self.assertEqual(len(self.client.get("/api/pipeline-runs").json), 2)
         self.assertEqual(self.client.get("/api/pipeline-runs/1").status_code, 200)
+
+    def test_pipeline_sample_is_scoped_safe_and_idempotent(self):
+        self.login()
+        for batch, alive, dead, notes in ((1, 80, 15, "=1+1"), (2, 30, 10, "Field inspection")):
+            response = self.client.post(
+                "/api/visits", headers=self.headers,
+                json=dict(batch_id=batch, visited_on="2025-02-01", alive=alive, dead=dead, notes=notes),
+            )
+            self.assertEqual(response.status_code, 201)
+
+        sample = self.client.get("/pipeline/sample.csv").data
+        rows = list(csv.DictReader(io.StringIO(sample.decode("utf-8-sig"))))
+        self.assertEqual([row["batch_id"] for row in rows], ["1", "2"])
+        self.assertEqual(rows[0]["notes"], "'=1+1")
+
+        def upload():
+            return self.client.post(
+                "/api/pipeline-runs", headers=self.headers,
+                data={"file": (io.BytesIO(sample), "sample-monitoring.csv")},
+            )
+
+        for _ in range(2):
+            result = upload()
+            self.assertEqual(result.status_code, 201)
+            self.assertEqual(result.json["stages"][4]["records_out"], 0)
+            self.assertEqual(result.json["stages"][4]["already_imported"], 2)
+            self.assertEqual(result.json["rejected"], [])
+        self.assertEqual(len(self.client.get("/api/visits").json), 2)
+
+        self.login("testmonitor", "monitor-test-only")
+        scoped = self.client.get("/pipeline/sample.csv").data
+        scoped_rows = list(csv.DictReader(io.StringIO(scoped.decode("utf-8-sig"))))
+        self.assertEqual([row["batch_id"] for row in scoped_rows], ["1"])
 
     def test_gbif_success_cache_and_failures(self):
         self.login()

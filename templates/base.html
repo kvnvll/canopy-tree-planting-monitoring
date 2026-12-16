@@ -5,9 +5,9 @@
 <meta name="csrf-token" content="{{ session.csrf }}">
 <title>{% block title %}Tree Planting Program{% endblock %} · Canopy</title>
 <link rel="icon" href="{{ url_for('static', filename='images/mark.png') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='canopy-report-export-20261216-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='canopy-species-period-20261217-1') }}">
 <script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='mapping.js', v='leaflet-osm-esri-20261213-2') }}"></script>
-<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='app.js', v='canopy-report-export-20261216-1') }}"></script>
+<script defer nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='app.js', v='canopy-print-clean-20261217-1') }}"></script>
 </head>
 <body class="{{ 'app-body' if g.user else 'public-body' }}">
 <a class="skip" href="#content">Skip to content</a>

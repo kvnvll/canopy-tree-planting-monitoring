@@ -13,7 +13,7 @@ Field reports can double-count seedlings when several observations describe the 
 - Admin creates Field Monitor accounts, assigns sites and manages planting and inspection records.
 - Monitors can view assigned sites and batches, submit a visit or import observations, and view scoped reports.
 - **My Account** lets Field Monitors update their username, change their password, and generate a one-time recovery code. Save the code in a safe place and use **Forgot password?** on the sign-in page if needed. Password changes and resets end existing sessions and invalidate the old code. Monitors without a saved code can ask an Admin to reset their password.
-- Filters cover date, site and species. Reports offer a chart, batch table, inspection history, CSV and print layout.
+- Filters cover date, site and species. Reports offer a survival chart, monthly and yearly species leaders for alive/dead counts, a batch table, inspection history, CSV, and print layout.
 - Batch forms offer GBIF candidates with manual entry available.
 - Sites, batches, and visits support optional field photos with captions and authorized replacement or removal. Dashboard trend, breakdowns, and activity follow the active report scope.
 - Admins can set the program inspection interval and survival threshold in **Monitoring settings**. The initial defaults are **30 days** and **70%**. A batch can override the interval. Blank overrides use the program default.
@@ -66,7 +66,7 @@ flowchart LR
 
 [Stage inputs, outputs and rejection handling](docs/pipeline.md). Acquire reads the file into numbered rows. Validate checks scope, dates and counts. Clean normalizes notes and removes in-file duplicates. Process creates visit objects and calculates survival. Store saves valid visits. Serve creates the same scoped summary available to the app. Run details are stored in the database.
 
-The Pipeline page offers a sample CSV download. Use batch IDs from your records. If a run rejects rows, correct those lines, keep the header, and re-upload the corrected rows. Rows already accepted need no second upload.
+The Pipeline page generates a sample CSV from the latest saved inspection for each batch accessible to the signed-in user. Re-uploading unchanged rows is safe: they are reported as already imported and do not create duplicates. With no saved inspections, the download contains headers only; add actual field observations before importing. Duplicate batch/date rows within one file and rows that differ from saved counts or notes are still rejected.
 
 ## 7. Course topics map
 
@@ -169,7 +169,7 @@ erDiagram
     USER ||--o{ PIPELINE_RUN : imports
 ```
 
-The seed creates 20 Admins, 20 Field Monitors, 21 sites, 20 batches and 38 visits. On a fresh demo database, `python -m pipeline.run` adds 20 later visits. Re-running the same import records duplicate rejections without new observations. Seed IDs in the sample CSV assume an initially empty database. The seed registry links a stable demo key to each batch and preserves remarks edits. On the first rerun of an older database, the seeder adopts an existing batch if its original grove, species, planting date, and quantity identify it uniquely. If a recognized legacy grove has existing batches but no exact match, resolve the mismatch before reseeding. Set credentials before the first seed. Use `admin01` with DEMO_ADMIN_PASSWORD or `monitor01` with DEMO_MONITOR_PASSWORD. Admins use **Users** to add a monitor and **Sites → Edit** to assign a site. Delete **Standalone Demo Site** in the demo. Site and batch deletion is blocked by references.
+The seed creates 20 Admins, 20 Field Monitors, 21 sites, 20 batches and 38 visits. On a fresh demo database, `python -m pipeline.run` adds 20 later visits. Re-running exact batch/date/count/note data skips those existing visits without adding duplicates; conflicting values at an existing batch/date remain rejected. The CLI's default input is `data/raw/monitoring.csv`; the Pipeline page separately generates an account-scoped CSV from saved inspections. The seed registry links a stable demo key to each batch and preserves remarks edits. On the first rerun of an older database, the seeder adopts an existing batch if its original grove, species, planting date, and quantity identify it uniquely. If a recognized legacy grove has existing batches but no exact match, resolve the mismatch before reseeding. Set credentials before the first seed. Use `admin01` with DEMO_ADMIN_PASSWORD or `monitor01` with DEMO_MONITOR_PASSWORD. Admins use **Users** to add a monitor and **Sites → Edit** to assign a site. Delete **Standalone Demo Site** in the demo. Site and batch deletion is blocked by references.
 
 App startup adds the separate `field_photo` table to existing databases. Photos are optional, limited to one image per site, batch or visit, and removed with their parent. JPEG, PNG and WebP uploads are capped at 5 MB and 24 megapixels, decoded and re-encoded as WebP with a maximum 1,600-pixel edge. Media is stored in SQLite locally and in the configured PostgreSQL database when hosted.
 

@@ -20,7 +20,7 @@ class Validate(PipelineStage):
                 if None in row:
                     raise RuleError("Row has extra columns.")
                 batch = find(Batch, integer(row.get("batch_id"), "Batch ID", 1), self._context.actor)
-                values = visit_values(row, batch)
+                values = visit_values(row, batch, allow_existing=True)
             except RuleError as exc:
                 self._context.reject(line, str(exc))
                 continue

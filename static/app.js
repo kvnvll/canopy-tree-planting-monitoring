@@ -776,8 +776,16 @@ if (printButton) printButton.onclick = () => {
     url.searchParams.set("page", "1");
     location.assign(url);
 };
+function printReportWithoutBrowserTitle() {
+    const pageTitle = document.title;
+    document.title = "";
+    window.addEventListener("afterprint", () => {
+        document.title = pageTitle;
+    }, {once: true});
+    window.print();
+}
 if (new URLSearchParams(location.search).get("print") === "1") {
-    window.addEventListener("load", () => window.print(), {once: true});
+    window.addEventListener("load", printReportWithoutBrowserTitle, {once: true});
 }
 const notificationDismiss = byId("app-notification-dismiss");
 if (notificationDismiss) notificationDismiss.onclick = () => {

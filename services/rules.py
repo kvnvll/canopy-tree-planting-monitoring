@@ -86,16 +86,17 @@ def counts(alive, dead, planted):
     return alive, dead
 
 
-def visit_values(data, batch, current_id=None):
+def visit_values(data, batch, current_id=None, allow_existing=False):
     visited_on = day(data.get("visited_on"), "Visit date")
     if visited_on < batch.planted_on:
         raise RuleError("Visit date cannot precede planting.")
     alive, dead = counts(data.get("alive"), data.get("dead"), batch.planted)
-    duplicate = db.select(Visit.id).where(Visit.batch_id == batch.id, Visit.visited_on == visited_on)
-    if current_id is not None:
-        duplicate = duplicate.where(Visit.id != current_id)
-    if db.session.scalar(duplicate) is not None:
-        raise RuleError("This batch already has a visit on that date.", 409)
+    if not allow_existing:
+        duplicate = db.select(Visit.id).where(Visit.batch_id == batch.id, Visit.visited_on == visited_on)
+        if current_id is not None:
+            duplicate = duplicate.where(Visit.id != current_id)
+        if db.session.scalar(duplicate) is not None:
+            raise RuleError("This batch already has a visit on that date.", 409)
     return dict(batch_id=batch.id, visited_on=visited_on, alive=alive, dead=dead,
                 notes=text(data, "notes", 2000, False))
 

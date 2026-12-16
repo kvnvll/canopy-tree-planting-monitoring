@@ -4,10 +4,19 @@
 {% set import_notice_kind = 'success' %}
 {% if run and request.args.get('imported') %}
   {% set accepted_count = run.stages|selectattr('stage', 'equalto', 'Store')|map(attribute='records_out')|first|default(0) %}
+  {% set existing_count = run.stages|selectattr('stage', 'equalto', 'Store')|map(attribute='already_imported')|first|default(0) %}
   {% set rejected_count = run.rejected|length %}
   {% if rejected_count %}
-    {% set import_notice = "Import completed: " ~ accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " accepted, " ~ rejected_count ~ " rejected." %}
+    {% if existing_count %}
+      {% set import_notice = "Import completed: " ~ accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " accepted, " ~ existing_count ~ (" visit was already imported" if existing_count == 1 else " visits were already imported") ~ ", " ~ rejected_count ~ " rejected." %}
+    {% else %}
+      {% set import_notice = "Import completed: " ~ accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " accepted, " ~ rejected_count ~ " rejected." %}
+    {% endif %}
     {% set import_notice_kind = 'warning' %}
+  {% elif existing_count and accepted_count %}
+    {% set import_notice = "Import completed: " ~ accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " imported, " ~ existing_count ~ (" visit was already imported" if existing_count == 1 else " visits were already imported") ~ "." %}
+  {% elif existing_count %}
+    {% set import_notice = "All " ~ existing_count ~ " uploaded " ~ ("visit was" if existing_count == 1 else "visits were") ~ " already imported. No duplicates were added." %}
   {% elif accepted_count %}
     {% set import_notice = accepted_count ~ (" visit" if accepted_count == 1 else " visits") ~ " imported successfully." %}
   {% else %}
@@ -108,7 +117,7 @@
   <h2 id="pipeline-import">Import visits</h2>
   <p>Use the batch ID from <a href="{{ url_for('records', resource='batches') }}">Planting batches</a>, a visit date in YYYY-MM-DD format, and whole-number counts for alive and dead seedlings.</p>
   <p>Required columns: <code>batch_id,visited_on,alive,dead</code>. Optional: <code>notes</code>. Maximum 5,000 rows and 2 MB per request.</p>
-  <p><a href="{{ url_for('sample_visits') }}">Download sample CSV</a> <small>Update the sample batch IDs and dates for your records before uploading.</small></p>
+  <p><a href="{{ url_for('sample_visits') }}">Download sample CSV</a> <small>Contains the latest saved inspection for each batch you can access. Re-importing unchanged rows skips them without adding duplicates. If there are no saved inspections yet, the file contains only headers; add actual field observations before importing.</small></p>
   <form method="post" enctype="multipart/form-data" id="import-form"><input type="hidden" name="csrf" value="{{ session.csrf }}"><label>Visit CSV<input name="file" type="file" accept=".csv,text/csv" required></label><button>Run import</button></form>
 </section>
 <section class="panel">
@@ -126,11 +135,12 @@
       </table>
     </div>
     {% set accepted = run.stages|selectattr('stage','equalto','Store')|map(attribute='records_out')|first|default(0) %}
+    {% set already_imported = run.stages|selectattr('stage','equalto','Store')|map(attribute='already_imported')|first|default(0) %}
     {% set rejected = run.rejected|length %}
-    <p class="import-result" role="status"><strong>{{ accepted }} {{ 'visit' if accepted == 1 else 'visits' }} accepted</strong> · {{ rejected }} {{ 'rejected entry' if rejected == 1 else 'rejected entries' }}</p>
+    <p class="import-result" role="status"><strong>{{ accepted }} {{ 'visit' if accepted == 1 else 'visits' }} accepted</strong> · {{ already_imported }} already imported · {{ rejected }} {{ 'rejected entry' if rejected == 1 else 'rejected entries' }}</p>
     {% if run.rejected %}
       <h3 id="pipeline-rejections">Rejected rows</h3>
-      <p>Use the line numbers to correct the CSV, then upload the corrected rows. Keep the header row. Leave out rows already imported successfully.</p>
+      <p>Use the line numbers to correct invalid rows. Identical saved inspections are skipped on reruns; a different count or note for an existing batch and date is rejected so saved inspection history is not overwritten.</p>
       <ul class="record-list">{% for item in run.rejected %}<li>Line {{ item.line }} — {{ item.reason }}</li>{% endfor %}</ul>
     {% endif %}
   {% else %}

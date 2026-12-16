@@ -1,10 +1,11 @@
+import csv
 import hashlib
 import hmac
 import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -668,8 +669,23 @@ def create_app(config=None):
 
     @app.get("/pipeline/sample.csv")
     def sample_visits():
-        return send_file(ROOT / "data/raw/monitoring.csv", mimetype="text/csv",
-                         as_attachment=True, download_name="sample-monitoring.csv")
+        batches = db.session.scalars(
+            visible(Batch, g.user).options(selectinload(Batch.visits)).order_by(Batch.id)
+        ).unique()
+        output = StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(("batch_id", "visited_on", "alive", "dead", "notes"))
+        for batch in batches:
+            latest = max(batch.visits, key=lambda visit: (visit.visited_on, visit.id), default=None)
+            if latest is not None:
+                writer.writerow((batch.id, latest.visited_on.isoformat(), latest.alive, latest.dead,
+                                 reports.spreadsheet_text(" ".join((latest.notes or "").split()))))
+        return Response(
+            "\ufeff" + output.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=sample-monitoring.csv",
+                     "Content-Type": "text/csv; charset=utf-8"},
+        )
 
     @app.get("/api/pipeline-runs")
     @app.get("/api/pipeline-runs/<int:key>")

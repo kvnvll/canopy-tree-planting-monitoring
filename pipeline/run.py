@@ -19,6 +19,7 @@ class ImportContext:
         self.rejected = []
         self.stages = []
         self.summary = {}
+        self.already_imported = 0
 
     def reject(self, line, reason):
         self.rejected.append(dict(line=line, reason=reason))
@@ -30,6 +31,8 @@ def import_visits(source, actor):
     records = [source]
     for stage in (Acquire, Validate, Clean, Process, Store, Serve):
         records = stage(context).execute(records)
+    next(stage for stage in context.stages if stage["stage"] == "Store")[
+        "already_imported"] = context.already_imported
     run = PipelineRun(actor_id=actor.id, started=started, stages=context.stages,
                       rejected=context.rejected, summary=context.summary)
     db.session.add(run)

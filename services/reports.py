@@ -79,6 +79,46 @@ def survival_trend(events):
     return points[-12:]
 
 
+def species_period_trends(events, species_labels):
+    monthly_batches, yearly_batches = defaultdict(dict), defaultdict(dict)
+    for visit_day in sorted(events):
+        month = visit_day.strftime("%Y-%m")
+        year = str(visit_day.year)
+        for batch, visit in events[visit_day]:
+            monthly_batches[month][batch.id] = (batch, visit)
+            yearly_batches[year][batch.id] = (batch, visit)
+
+    def summarize(periods, monthly=False):
+        result = []
+        for period in sorted(periods, reverse=True):
+            counts = defaultdict(lambda: [0, 0])
+            for batch, visit in periods[period].values():
+                species = batch.species.casefold()
+                counts[species][0] += visit.alive
+                counts[species][1] += visit.dead
+            alive_max = max((value[0] for value in counts.values()), default=0)
+            dead_max = max((value[1] for value in counts.values()), default=0)
+            result.append(dict(
+                period=period,
+                label=(date.fromisoformat(period + "-01").strftime("%b %Y") if monthly else period),
+                top_alive_species=sorted(
+                    species_labels[key] for key, value in counts.items()
+                    if alive_max and value[0] == alive_max
+                ),
+                alive_count=alive_max,
+                top_dead_species=sorted(
+                    species_labels[key] for key, value in counts.items()
+                    if dead_max and value[1] == dead_max
+                ),
+                dead_count=dead_max,
+            ))
+        return result
+
+    months = summarize(monthly_batches, monthly=True)
+    years = summarize(yearly_batches)
+    return dict(monthly=months[:12], yearly=years)
+
+
 def generate(actor, filters):
     current_day = today()
     as_of = day(filters["as_of"], "Report date") if filters.get("as_of") else current_day
@@ -122,6 +162,7 @@ def generate(actor, filters):
                    dead=sum(row["dead"] or 0 for row in rows),
                    unaccounted=sum(row["unaccounted"] or 0 for row in rows))
     names = species_names(row["species"] for row in rows)
+    period_trends = species_period_trends(events, names)
     sites_report = [dict(id=key, name=site_names[key], **summary(totals(group)))
                     for key, group in sorted(by_site.items(), key=lambda pair: (site_names[pair[0]], pair[0]))]
     species_report = [dict(name=name, **summary(totals(by_species[key]))) for key, name in names.items()]
@@ -133,6 +174,7 @@ def generate(actor, filters):
                 municipalities={name: summary(totals(branch)) for name, branch in tree.items()},
                 sites=sites_report, species=species_report,
                 trend=survival_trend(events),
+                monthly_trends=period_trends["monthly"], yearly_trends=period_trends["yearly"],
                 recent=sorted(recent, key=lambda visit: (visit["date"], visit["id"]), reverse=True)[:5],
                 awaiting=[row for row in rows if row["visited_on"] is None])
 
